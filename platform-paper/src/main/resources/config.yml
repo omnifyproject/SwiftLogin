@@ -1,0 +1,51 @@
+# Configuration file specification version.
+config-version: 1
+
+# Active language for plugin messages and logs.
+language: en
+
+# Authentication flow and player credentials constraints.
+auth:
+  # Maximum duration in seconds allowed for a player to authenticate.
+  login-timeout-seconds: 60
+  # Interval in seconds between authentication reminder notices.
+  reminder-interval-seconds: 10
+  # Maximum failed attempts before disconnecting the player.
+  max-failed-attempts: 5
+  # Require confirmation input when setting a password during registration.
+  require-password-confirmation: true
+  # Regular expression defining allowable player username characters.
+  name-pattern: "^[A-Za-z0-9_]{3,16}$"
+  # Password complexity and length limits.
+  password:
+    # Minimum required password length.
+    min-length: 8
+    # Maximum allowed password length.
+    max-length: 64
+  # Commands permitted for unauthenticated players without leading slash.
+  extra-allowed-commands: []
+
+# Argon2id password hashing parameters.
+hashing:
+  # Memory parameter in kibibytes.
+  memory-kib: 19456
+  # Number of iterations over memory.
+  iterations: 2
+  # Degree of parallelism.
+  parallelism: 1
+  # Dedicated hashing worker thread count (0 for automatic based on CPU cores).
+  threads: 0
+  # Maximum queued hash computations before rejecting with server busy.
+  queue-size: 32
+
+# Database storage parameters.
+storage:
+  # Storage backend type.
+  type: sqlite
+  # SQLite database filename placed inside plugin data folder.
+  sqlite-file: accounts.db
+
+# Privacy and player data tracking.
+privacy:
+  # Whether to persist player IP addresses in the database.
+  store-ip: true

@@ -1,0 +1,321 @@
+package com.swiftlogin.platform.paper.api;
+
+import static org.junit.jupiter.api.Assertions.assertEquals;
+import static org.junit.jupiter.api.Assertions.assertFalse;
+import static org.junit.jupiter.api.Assertions.assertNotNull;
+import static org.junit.jupiter.api.Assertions.assertSame;
+import static org.junit.jupiter.api.Assertions.assertThrows;
+import static org.junit.jupiter.api.Assertions.assertTrue;
+
+import com.swiftlogin.api.SwiftLoginProvider;
+import com.swiftlogin.api.event.AuthMethod;
+import com.swiftlogin.api.event.PlayerAuthenticatedEvent;
+import com.swiftlogin.core.account.Account;
+import com.swiftlogin.core.account.AccountService;
+import com.swiftlogin.core.account.NameReservations;
+import com.swiftlogin.core.account.NameValidator;
+import com.swiftlogin.core.account.NewAccount;
+import com.swiftlogin.core.account.PasswordPolicy;
+import com.swiftlogin.core.auth.AuthState;
+import com.swiftlogin.core.auth.AuthStateRegistry;
+import com.swiftlogin.core.crypto.Argon2idHasher;
+import com.swiftlogin.core.crypto.HashParams;
+import com.swiftlogin.core.crypto.HashService;
+import com.swiftlogin.core.storage.AccountRepository;
+import com.swiftlogin.core.storage.StorageExecutor;
+import com.swiftlogin.platform.paper.auth.FailedAttemptTracker;
+import com.swiftlogin.platform.paper.auth.PlayerAuthCoordinator;
+import com.swiftlogin.platform.paper.config.SwiftLoginConfig;
+import com.swiftlogin.platform.paper.message.MessageCatalog;
+import com.swiftlogin.platform.paper.message.MessageService;
+import com.swiftlogin.platform.paper.scheduler.SchedulerAdapter;
+import com.swiftlogin.platform.paper.scheduler.Task;
+import java.lang.reflect.Proxy;
+import java.time.Clock;
+import java.time.Instant;
+import java.time.ZoneId;
+import java.util.Map;
+import java.util.UUID;
+import java.util.concurrent.CompletableFuture;
+import java.util.concurrent.atomic.AtomicReference;
+import org.bukkit.entity.Player;
+import org.junit.jupiter.api.AfterEach;
+import org.junit.jupiter.api.BeforeEach;
+import org.junit.jupiter.api.Test;
+
+class SwiftLoginApiTest {
+
+  private StorageExecutor storageExecutor;
+  private HashService hashService;
+  private AccountService accountService;
+  private AuthStateRegistry authStateRegistry;
+  private SwiftLoginApiImpl api;
+
+  @BeforeEach
+  void setUp() {
+    SwiftLoginProvider.unregister();
+
+    AccountRepository repository = new InMemoryAccountRepository();
+    storageExecutor = new StorageExecutor(repository);
+
+    HashParams params = new HashParams(32, 1, 1, 16, 32);
+    hashService = new HashService(new Argon2idHasher(params), 1, 4);
+
+    Clock clock = Clock.fixed(Instant.parse("2026-03-30T12:00:00Z"), ZoneId.of("UTC"));
+    NameValidator nameValidator = new NameValidator("^[a-zA-Z0-9_]{3,16}$");
+    PasswordPolicy passwordPolicy = new PasswordPolicy(6, 64);
+    accountService =
+        new AccountService(
+            repository, storageExecutor, hashService, nameValidator, passwordPolicy, clock, false);
+
+    authStateRegistry = new AuthStateRegistry();
+    api = new SwiftLoginApiImpl(authStateRegistry, accountService);
+  }
+
+  @AfterEach
+  void tearDown() {
+    SwiftLoginProvider.unregister();
+    if (hashService != null) {
+      hashService.close();
+    }
+    if (storageExecutor != null) {
+      storageExecutor.close();
+    }
+  }
+
+  @Test
+  void providerThrowsWhenUnregistered() {
+    assertThrows(IllegalStateException.class, SwiftLoginProvider::get);
+  }
+
+  @Test
+  void providerReturnsRegisteredApiAndClearsOnUnregister() {
+    SwiftLoginProvider.register(api);
+    assertSame(api, SwiftLoginProvider.get());
+
+    SwiftLoginProvider.unregister();
+    assertThrows(IllegalStateException.class, SwiftLoginProvider::get);
+  }
+
+  @Test
+  void isAuthenticatedPlayerCheck() {
+    Player player = createPlayerMock("Alex", UUID.randomUUID());
+
+    assertFalse(api.isAuthenticated(player));
+    assertFalse(api.isAuthenticated((Player) null));
+
+    authStateRegistry.set("alex", AuthState.UNAUTHENTICATED_REGISTERED);
+    assertFalse(api.isAuthenticated(player));
+
+    authStateRegistry.set("alex", AuthState.AUTHENTICATED);
+    assertTrue(api.isAuthenticated(player));
+  }
+
+  @Test
+  void isAuthenticatedStringCheck() {
+    assertFalse(api.isAuthenticated("Steve"));
+    assertFalse(api.isAuthenticated((String) null));
+    assertFalse(api.isAuthenticated("   "));
+
+    authStateRegistry.set("steve", AuthState.UNAUTHENTICATED_NEW);
+    assertFalse(api.isAuthenticated("Steve"));
+
+    authStateRegistry.set("steve", AuthState.AUTHENTICATED);
+    assertTrue(api.isAuthenticated("Steve"));
+    assertTrue(api.isAuthenticated("steve"));
+    assertTrue(api.isAuthenticated("STEVE"));
+  }
+
+  @Test
+  void isRegisteredDelegatesToAccountService() {
+    CompletableFuture<Boolean> future = api.isRegistered("Steve");
+    assertFalse(future.join());
+
+    accountService.register("Steve", "127.0.0.1", "password123".toCharArray()).join();
+    assertTrue(api.isRegistered("Steve").join());
+    assertTrue(api.isRegistered("steve").join());
+  }
+
+  @Test
+  void coordinatorFiresPlayerAuthenticatedEvent() {
+    AtomicReference<PlayerAuthenticatedEvent> firedEvent = new AtomicReference<>();
+    SchedulerAdapter mockScheduler = new DirectSchedulerAdapter();
+    Map<String, String> msgs = Map.of();
+    MessageService messageService =
+        new MessageService(new MessageCatalog(msgs, msgs, warning -> {}));
+    NameReservations reservations = new NameReservations();
+    FailedAttemptTracker failedAttempts = new FailedAttemptTracker();
+    Clock clock = Clock.systemUTC();
+
+    PlayerAuthCoordinator coordinator =
+        new PlayerAuthCoordinator(
+            authStateRegistry,
+            reservations,
+            failedAttempts,
+            mockScheduler,
+            messageService,
+            this::createDefaultConfig,
+            clock,
+            uuid -> null,
+            firedEvent::set);
+
+    Player player = createPlayerMock("Alex", UUID.randomUUID());
+
+    coordinator.setAuthenticated(player, AuthMethod.LOGIN);
+    PlayerAuthenticatedEvent event1 = firedEvent.get();
+    assertNotNull(event1);
+    assertSame(player, event1.getPlayer());
+    assertEquals(AuthMethod.LOGIN, event1.getMethod());
+    assertNotNull(event1.getHandlers());
+    assertNotNull(PlayerAuthenticatedEvent.getHandlerList());
+
+    coordinator.setAuthenticated(player, AuthMethod.REGISTER);
+    PlayerAuthenticatedEvent event2 = firedEvent.get();
+    assertSame(player, event2.getPlayer());
+    assertEquals(AuthMethod.REGISTER, event2.getMethod());
+
+    coordinator.setAuthenticated(player, AuthMethod.FORCED);
+    PlayerAuthenticatedEvent event3 = firedEvent.get();
+    assertSame(player, event3.getPlayer());
+    assertEquals(AuthMethod.FORCED, event3.getMethod());
+
+    coordinator.shutdown();
+  }
+
+  private Player createPlayerMock(String name, UUID uuid) {
+    return (Player)
+        Proxy.newProxyInstance(
+            Player.class.getClassLoader(),
+            new Class<?>[] {Player.class},
+            (proxy, method, args) -> {
+              if ("getName".equals(method.getName())) {
+                return name;
+              }
+              if ("getUniqueId".equals(method.getName())) {
+                return uuid;
+              }
+              if ("isOnline".equals(method.getName())) {
+                return true;
+              }
+              if ("equals".equals(method.getName())) {
+                return proxy == args[0];
+              }
+              if ("hashCode".equals(method.getName())) {
+                return uuid.hashCode();
+              }
+              return null;
+            });
+  }
+
+  private SwiftLoginConfig createDefaultConfig() {
+    SwiftLoginConfig.AuthConfig authConfig =
+        new SwiftLoginConfig.AuthConfig(
+            60,
+            10,
+            5,
+            true,
+            "^[a-zA-Z0-9_]{3,16}$",
+            java.util.regex.Pattern.compile("^[a-zA-Z0-9_]{3,16}$"),
+            new SwiftLoginConfig.PasswordConfig(6, 64),
+            java.util.List.of());
+    return new SwiftLoginConfig(
+        1,
+        "en",
+        authConfig,
+        new SwiftLoginConfig.HashingConfig(65536, 3, 1, 2, 8),
+        new SwiftLoginConfig.StorageConfig("sqlite", "accounts.db"),
+        new SwiftLoginConfig.PrivacyConfig(false));
+  }
+
+  private static final class DirectSchedulerAdapter implements SchedulerAdapter {
+    @Override
+    public Task runSync(Runnable runnable) {
+      runnable.run();
+      return () -> {};
+    }
+
+    @Override
+    public Task runAsync(Runnable runnable) {
+      runnable.run();
+      return () -> {};
+    }
+
+    @Override
+    public Task runSyncLater(Runnable runnable, long delayTicks) {
+      runnable.run();
+      return () -> {};
+    }
+
+    @Override
+    public Task runSyncTimer(Runnable runnable, long initialDelayTicks, long periodTicks) {
+      return () -> {};
+    }
+
+    @Override
+    public boolean isMainThread() {
+      return true;
+    }
+
+    @Override
+    public void cancelAll() {}
+  }
+
+  private static final class InMemoryAccountRepository implements AccountRepository {
+    private final Map<String, Account> accounts = new java.util.concurrent.ConcurrentHashMap<>();
+
+    @Override
+    public java.util.Optional<Account> findByNameLower(String nameLower) {
+      return java.util.Optional.ofNullable(accounts.get(nameLower));
+    }
+
+    @Override
+    public boolean insert(NewAccount account) {
+      if (accounts.containsKey(account.nameLower())) {
+        return false;
+      }
+      accounts.put(
+          account.nameLower(),
+          new Account(
+              accounts.size() + 1L,
+              account.nameLower(),
+              account.realName(),
+              account.passwordHash(),
+              account.registeredAt(),
+              account.registeredIp(),
+              null,
+              null));
+      return true;
+    }
+
+    @Override
+    public boolean updatePasswordHash(String nameLower, String phcHash) {
+      Account existing = accounts.get(nameLower);
+      if (existing == null) {
+        return false;
+      }
+      accounts.put(
+          nameLower,
+          new Account(
+              existing.id(),
+              existing.nameLower(),
+              existing.realName(),
+              phcHash,
+              existing.registeredAt(),
+              existing.registeredIp(),
+              existing.lastLoginAt(),
+              existing.lastIp()));
+      return true;
+    }
+
+    @Override
+    public void recordLogin(String nameLower, long atMillis, String ip) {}
+
+    @Override
+    public boolean delete(String nameLower) {
+      return accounts.remove(nameLower) != null;
+    }
+
+    @Override
+    public void close() {}
+  }
+}
