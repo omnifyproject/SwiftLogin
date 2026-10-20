@@ -17,7 +17,7 @@ SwiftLogin is a high-performance, subscription-grade authentication and anti-bot
 - `/changepassword <old> <new>` (alias: `/changepass`) - Change current account password.
 - `/unregister <password>` - Delete current account and return to unregistered state.
 
-### Administrator Commands
+### Administrator Commands (alias: `/slogin`)
 - `/swiftlogin reload` - Reload configuration and language catalogs without dropping player sessions.
 - `/swiftlogin info <player>` - Inspect account registration timestamp, last login, and IP.
 - `/swiftlogin unregister <player>` - Delete an account for an online or offline player.

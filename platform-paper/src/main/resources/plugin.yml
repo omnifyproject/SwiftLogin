@@ -26,6 +26,7 @@ commands:
     usage: /unregister <password>
   swiftlogin:
     description: SwiftLogin administrative commands.
+    aliases: [slogin]
     permission: swiftlogin.admin
     usage: /swiftlogin <reload|info|unregister|changepassword|forcelogin>
 

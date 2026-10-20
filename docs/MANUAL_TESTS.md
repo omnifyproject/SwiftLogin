@@ -100,6 +100,7 @@ This document provides a manual test checklist for verifying SwiftLogin with rea
     - `/login SecretP@ss123`
     - `/changepassword SecretP@ss123 NewSecret456`
     - `/swiftlogin changepassword PlayerOne AdminAssigned999`
+    - `/slogin changepassword PlayerOne AdminAssigned999`
     - `/unregister NewSecret456`
   - *Expected*: Inspect server console and `logs/latest.log`. None of the passwords appear anywhere in the logs. Command log filter silences vanilla `issued server command` lines for sensitive authentication commands.
 

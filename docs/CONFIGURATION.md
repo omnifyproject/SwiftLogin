@@ -33,7 +33,7 @@ The configuration is located at `plugins/SwiftLogin/config.yml`. It can be reloa
 
 ## Reload Behavior
 
-When `/swiftlogin reload` is executed by an admin with `swiftlogin.admin`:
+When `/swiftlogin reload` (or `/slogin reload`) is executed by an admin with `swiftlogin.admin`:
 1. `config.yml` is parsed and validated against the rules above.
 2. If any validation error occurs:
    - The reload is aborted.

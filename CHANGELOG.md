@@ -47,4 +47,8 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
 - Authentication event (`PlayerAuthenticatedEvent`) fired on the main thread with `AuthMethod` (`LOGIN`, `REGISTER`, `FORCED`).
 - Comprehensive configuration reference documentation (`docs/CONFIGURATION.md`) covering all keys, ranges, defaults, and reloadability.
 - Manual verification testing suite and checklist (`docs/MANUAL_TESTS.md`).
+- Administrative `/slogin` command alias inheriting `swiftlogin.admin` permission.
+- Log confidentiality filter extension in `SensitiveCommandMatcher` recognizing `slogin` and `swiftlogin:slogin` changepassword executions.
+- Dedicated pure `AdminTabCompleter` providing sorted case-insensitive completion for subcommands, online players, unauthenticated players, and empty completion for passwords and unauthorized senders.
+
 

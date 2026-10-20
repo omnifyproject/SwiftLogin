@@ -52,6 +52,28 @@ class SensitiveCommandMatcherTest {
   }
 
   @Test
+  void matchesSloginAliasChangePasswordSpellings() {
+    assertTrue(
+        SensitiveCommandMatcher.isSensitive(
+            "Admin issued server command: /slogin changepassword Steve x"));
+    assertTrue(
+        SensitiveCommandMatcher.isSensitive(
+            "Admin issued server command: /SLOGIN changepassword Steve x"));
+    assertTrue(
+        SensitiveCommandMatcher.isSensitive(
+            "Admin issued server command: /swiftlogin:slogin changepassword Steve x"));
+    assertFalse(
+        SensitiveCommandMatcher.isSensitive("Admin issued server command: /slogin info Steve"));
+    assertFalse(SensitiveCommandMatcher.isSensitive("Admin issued server command: /slogin reload"));
+    assertFalse(
+        SensitiveCommandMatcher.isSensitive(
+            "Admin issued server command: /slogin unregister Steve"));
+    assertFalse(
+        SensitiveCommandMatcher.isSensitive(
+            "Admin issued server command: /slogin forcelogin Steve"));
+  }
+
+  @Test
   void ignoresNonSensitiveAdminAndVanillaCommands() {
     assertFalse(
         SensitiveCommandMatcher.isSensitive("Admin issued server command: /swiftlogin info Steve"));

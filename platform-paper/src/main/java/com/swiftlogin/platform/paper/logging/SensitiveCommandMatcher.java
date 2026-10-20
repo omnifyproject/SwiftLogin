@@ -55,7 +55,7 @@ public final class SensitiveCommandMatcher {
       return true;
     }
 
-    if ("swiftlogin".equals(first) && tokens.length >= 2) {
+    if (("swiftlogin".equals(first) || "slogin".equals(first)) && tokens.length >= 2) {
       String sub = tokens[1].toLowerCase(Locale.ROOT);
       return "changepassword".equals(sub) || "changepass".equals(sub);
     }

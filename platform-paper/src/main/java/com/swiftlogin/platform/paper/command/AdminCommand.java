@@ -29,9 +29,6 @@ import org.bukkit.entity.Player;
 /** Handles /swiftlogin administrative command execution and tab completion. */
 public final class AdminCommand implements CommandExecutor, TabCompleter {
 
-  private static final List<String> SUBCOMMANDS =
-      List.of("reload", "info", "unregister", "changepassword", "forcelogin");
-
   private final AccountService accountService;
   private final PlayerAuthCoordinator coordinator;
   private final SchedulerAdapter schedulerAdapter;
@@ -228,26 +225,21 @@ public final class AdminCommand implements CommandExecutor, TabCompleter {
   @Override
   public List<String> onTabComplete(
       CommandSender sender, Command command, String alias, String[] args) {
-    if (!sender.hasPermission("swiftlogin.admin")) {
+    boolean hasPermission = sender != null && sender.hasPermission("swiftlogin.admin");
+    if (!hasPermission) {
       return Collections.emptyList();
     }
-    if (args.length == 1) {
-      String prefix = args[0].toLowerCase(Locale.ROOT);
-      return SUBCOMMANDS.stream().filter(sub -> sub.startsWith(prefix)).toList();
-    }
-    if (args.length == 2) {
-      String sub = args[0].toLowerCase(Locale.ROOT);
-      if (List.of("info", "unregister", "changepassword", "forcelogin").contains(sub)) {
-        String prefix = args[1].toLowerCase(Locale.ROOT);
-        List<String> matches = new ArrayList<>();
-        for (Player p : Bukkit.getOnlinePlayers()) {
-          if (p.getName().toLowerCase(Locale.ROOT).startsWith(prefix)) {
-            matches.add(p.getName());
-          }
-        }
-        return matches;
+
+    List<String> onlineNames = new ArrayList<>();
+    List<String> unauthenticatedNames = new ArrayList<>();
+    for (Player p : Bukkit.getOnlinePlayers()) {
+      String name = p.getName();
+      onlineNames.add(name);
+      if (!coordinator.authStateRegistry().isAuthenticated(name)) {
+        unauthenticatedNames.add(name);
       }
     }
-    return Collections.emptyList();
+
+    return AdminTabCompleter.complete(true, args, onlineNames, unauthenticatedNames);
   }
 }
