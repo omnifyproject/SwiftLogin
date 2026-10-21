@@ -26,6 +26,9 @@ tasks.processResources {
     filesMatching("plugin.yml") {
         expand(props)
     }
+    from(rootProject.file("THIRD_PARTY_NOTICES.md")) {
+        rename { "THIRD_PARTY_NOTICES.txt" }
+    }
 }
 
 

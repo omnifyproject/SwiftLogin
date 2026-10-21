@@ -16,22 +16,26 @@ Dependencies: `platform-paper` -> `core`, `api`. `api` -> paper-api (compileOnly
 ```
 com.swiftlogin.core
   account/    Account, NameNormalizer, NameValidator, PasswordPolicy, AccountService
-  auth/       AuthState, AuthStateRegistry, result types (sealed interfaces)
+  antibot/    AntiBotAction, AssessmentStore, AttackMode, ChallengeHistory, ChallengeService, Decision, JoinRateTracker, NameHeuristics, NameSeriesTracker, RiskAssessment, RiskEngine, RiskInput, RiskPresets, Signal
+  audit/      AuditEvent, AuditType, AuditDetail, AuditService
+  auth/       AuthState, AuthStateRegistry, SessionStore, LoginThrottle, result types (sealed interfaces)
   crypto/     PasswordHasher, Argon2idHasher, HashParams, PhcFormat, HashService
+  net/        CidrSet, IpListLoader, IpPolicy
   storage/    AccountRepository, SqliteAccountRepository, Migrations, StorageExecutor, StorageException
 
 com.swiftlogin.platform.paper
   SwiftLoginPlugin
+  antibot/    AntiBotService
   scheduler/  SchedulerAdapter, BukkitSchedulerAdapter
   config/     SwiftLoginConfig (immutable, validated), ConfigLoader
   message/    MessageCatalog, MessageService
-  listener/   PreLoginListener, JoinQuitListener, RestrictionListener
-  command/    LoginCommand, RegisterCommand, ChangePasswordCommand, UnregisterCommand, LogoutCommand, AdminCommand
+  listener/   PreLoginListener, JoinQuitListener, RestrictionListener, CommandGate
+  command/    LoginCommand, RegisterCommand, ChangePasswordCommand, UnregisterCommand, LogoutCommand, CaptchaCommand, AdminCommand, AdminTabCompleter
   logging/    SensitiveCommandMatcher, CommandLogFilter
   guard/      FailClosedGuard
 
 com.swiftlogin.api
-  SwiftLoginApi, SwiftLoginProvider, events/
+  SwiftLoginApi, SwiftLoginProvider, events/ (PlayerAuthenticatedEvent, AuthMethod)
 ```
 
 ## Startup and failure behavior
@@ -63,7 +67,7 @@ The plugin initializes in `onEnable` using a strict fail-closed sequence:
 
 Accounts are keyed by `name_lower` (the player name lower-cased with `Locale.ROOT`), not by UUID. On offline-mode servers the UUID is derived from the exact-case name, so `Steve` and `steve` get different UUIDs while being the same person to every human. Keying by UUID would allow two accounts for one name. `real_name` keeps the casing the player registered with.
 
-## Data model (schema version 1, tracked with `PRAGMA user_version`)
+## Data model (schema version 3, tracked with `PRAGMA user_version`)
 
 ```sql
 CREATE TABLE accounts (
@@ -77,6 +81,18 @@ CREATE TABLE accounts (
   last_ip       TEXT
 );
 CREATE INDEX idx_accounts_last_ip ON accounts(last_ip);
+CREATE INDEX idx_accounts_registered_ip ON accounts(registered_ip); -- added in schema v2
+
+CREATE TABLE audit_log (
+  id         INTEGER PRIMARY KEY AUTOINCREMENT,
+  at         INTEGER NOT NULL,   -- epoch ms, UTC
+  event      TEXT    NOT NULL,
+  name_lower TEXT,
+  ip         TEXT,
+  detail     TEXT
+);
+CREATE INDEX idx_audit_name_at ON audit_log(name_lower, at);
+CREATE INDEX idx_audit_at ON audit_log(at); -- added in schema v3
 ```
 
 Migrations are an ordered list of SQL scripts applied in one transaction each. A database whose `user_version` is higher than the plugin knows must make the plugin refuse to start, not attempt to read it.
@@ -88,9 +104,13 @@ Migrations are an ordered list of SQL scripts applied in one transaction each. A
 ```
 Optional<Account> findByNameLower(String nameLower)
 boolean           insert(NewAccount account)          // false if name_lower already exists
+InsertOutcome     insertLimited(NewAccount account, int maxPerIp) // atomic insert subject to IP limit
 boolean           updatePasswordHash(String nameLower, String phcHash)
 void              recordLogin(String nameLower, long atMillis, String ip)
 boolean           delete(String nameLower)
+void              insertAuditEvents(List<AuditEvent> events)
+List<AuditEvent>  findAuditLogsByName(String nameLower, int limit)
+int               purgeAuditLogsOlderThan(long epochMillis)
 ```
 
 A MySQL/MariaDB implementation is added later behind the same interface.
@@ -111,23 +131,43 @@ The `api` module provides programmatic integration for external plugins:
 - `SwiftLoginProvider`: Static accessor with fail-closed semantics (throws `IllegalStateException` if disabled or guard is installed). Also registered to Bukkit's `ServicesManager`.
 - `PlayerAuthenticatedEvent`: Informative synchronous event fired on the main thread when a player completes authentication (`LOGIN`, `REGISTER`, or `FORCED`).
 
-## Player flow (stage 1)
+## Player flow (Stage 1 to Stage 3)
 
 ```
 connect
   -> AsyncPlayerPreLoginEvent: validate name against regex, reject if name reserved,
-     look up "registered?" in storage (5s timeout, fail closed on error/timeout),
-     store in PreLoginCache (30s TTL).
+     record attempt in JoinRateTracker and check AttackMode triggers.
+     Look up account in storage (5s timeout, fail closed on error/timeout), obtaining registration status and stored last IP.
+     Anti-bot RiskEngine.safeEvaluate():
+       - Matches CIDR lists (allowlist, greylist, blocklist), name heuristics, series tracker, rate limits, attack mode.
+       - Stores assessment in ring buffer; audits non-ALLOW assessments (ANTIBOT_ASSESSED).
+       - In enforce mode: DENY immediately disallows connection (antibot.denied) and audits ANTIBOT_DENIED;
+         CHALLENGE flags PreLoginCache entry as challengeRequired.
+     Store result in PreLoginCache (30s TTL).
   -> PlayerLoginEvent (HIGHEST): reserve name with connection UUID via NameReservations.
      PlayerLoginEvent (MONITOR): release name reservation if result was denied by any plugin.
-  -> PlayerJoinEvent (LOWEST): claim PreLoginCache entry (kick with error.session-lost if absent),
-     set state to UNAUTHENTICATED_NEW or UNAUTHENTICATED_REGISTERED, start auth session.
+  -> PlayerJoinEvent (LOWEST): claim PreLoginCache entry (kick with error.session-lost if absent).
+     If session restored: state = AUTHENTICATED, bypass challenge and login prompts.
+     If challengeRequired and no session:
+       - ChallengeService generates secure alphanumeric code.
+       - Display prompt in chat and Adventure title; pause login timeout; audit CHALLENGE_STARTED.
+       - /login and /register commands are gated until challenge is completed.
+     If no challenge required:
+       - Set state to UNAUTHENTICATED_NEW or UNAUTHENTICATED_REGISTERED, start auth session.
+  -> Post-join brand & locale check (after brand-check-delay-seconds):
+     For unauthenticated players, inspect brand and locale. Re-evaluate risk; kick on DENY, trigger challenge if CHALLENGE.
+  -> /captcha <code>:
+     Case-insensitive constant-time submission to ChallengeService.
+     - PASSED: challenge cleared, audits CHALLENGE_PASSED, displays login/register prompt, starts login timeout.
+     - WRONG: shows remaining attempts.
+     - TOO_MANY / EXPIRED: kicks with challenge.failed, records IP failure in ChallengeHistory, audits CHALLENGE_FAILED.
   -> Auth Session (PlayerAuthCoordinator): 20-tick auditor sends periodic reminders and kicks on timeout.
   -> /register or /login -> AccountService -> success: state = AUTHENTICATED, fire PlayerAuthenticatedEvent.
-  -> PlayerQuitEvent: remove auth state, release name reservation, terminate auth session.
+  -> PlayerQuitEvent: remove auth state, release name reservation, terminate auth session, clear pending challenge.
 ```
 
 ## Versioning of this document
 
 When a task changes any of the above, the task must update this file in the same change.
+
 

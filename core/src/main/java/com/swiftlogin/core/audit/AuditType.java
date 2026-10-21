@@ -1,0 +1,25 @@
+package com.swiftlogin.core.audit;
+
+/** Types of auditable actions and security events. */
+public enum AuditType {
+  REGISTER,
+  LOGIN_SUCCESS,
+  LOGIN_FAILURE,
+  LOGOUT,
+  PASSWORD_CHANGED,
+  UNREGISTER,
+  SESSION_RESTORED,
+  LOCKOUT,
+  PREJOIN_DENIED,
+  IP_LIMIT_REACHED,
+  ADMIN_ACTION,
+  FORCE_LOGIN,
+  ANTIBOT_ASSESSED,
+  CHALLENGE_STARTED,
+  CHALLENGE_PASSED,
+  CHALLENGE_FAILED,
+  ANTIBOT_DENIED,
+  ATTACK_MODE_ON,
+  ATTACK_MODE_OFF,
+  LOCKDOWN
+}

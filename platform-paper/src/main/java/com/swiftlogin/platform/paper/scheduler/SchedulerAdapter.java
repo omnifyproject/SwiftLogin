@@ -10,6 +10,8 @@ public interface SchedulerAdapter {
 
   Task runAsync(Runnable runnable);
 
+  Task runAsyncTimer(Runnable runnable, long delayTicks, long periodTicks);
+
   boolean isMainThread();
 
   void cancelAll();

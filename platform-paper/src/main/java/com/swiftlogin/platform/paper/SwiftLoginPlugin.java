@@ -5,18 +5,28 @@ import com.swiftlogin.api.SwiftLoginProvider;
 import com.swiftlogin.core.account.AccountService;
 import com.swiftlogin.core.account.NameReservations;
 import com.swiftlogin.core.account.NameValidator;
+import com.swiftlogin.core.account.PasswordBlacklist;
 import com.swiftlogin.core.account.PasswordPolicy;
+import com.swiftlogin.core.antibot.AssessmentStore;
+import com.swiftlogin.core.antibot.ChallengeHistory;
+import com.swiftlogin.core.antibot.JoinRateTracker;
+import com.swiftlogin.core.antibot.NameSeriesTracker;
+import com.swiftlogin.core.audit.AuditService;
 import com.swiftlogin.core.auth.AuthStateRegistry;
+import com.swiftlogin.core.auth.SessionStore;
 import com.swiftlogin.core.crypto.Argon2idHasher;
 import com.swiftlogin.core.crypto.HashParams;
 import com.swiftlogin.core.crypto.HashService;
+import com.swiftlogin.core.net.IpListLoader;
 import com.swiftlogin.core.storage.SqliteAccountRepository;
 import com.swiftlogin.core.storage.StorageExecutor;
+import com.swiftlogin.platform.paper.antibot.AntiBotService;
 import com.swiftlogin.platform.paper.api.SwiftLoginApiImpl;
 import com.swiftlogin.platform.paper.auth.FailedAttemptTracker;
 import com.swiftlogin.platform.paper.auth.PlayerAuthCoordinator;
 import com.swiftlogin.platform.paper.auth.PreLoginCache;
 import com.swiftlogin.platform.paper.command.AdminCommand;
+import com.swiftlogin.platform.paper.command.CaptchaCommand;
 import com.swiftlogin.platform.paper.command.ChangePasswordCommand;
 import com.swiftlogin.platform.paper.command.LoginCommand;
 import com.swiftlogin.platform.paper.command.LogoutCommand;
@@ -45,6 +55,7 @@ import java.time.Clock;
 import java.util.ArrayList;
 import java.util.List;
 import java.util.Map;
+import java.util.Set;
 import java.util.function.Predicate;
 import java.util.logging.Level;
 import net.kyori.adventure.text.Component;
@@ -78,6 +89,9 @@ public final class SwiftLoginPlugin extends JavaPlugin {
   private PlayerAuthCoordinator coordinator;
   private CommandLogFilter commandLogFilter;
   private Clock clock;
+  private AuditService auditService;
+  private AntiBotService antiBotService;
+  private Set<String> passwordBlacklist = Set.of();
   private boolean guardInstalled;
 
   @Override
@@ -102,6 +116,7 @@ public final class SwiftLoginPlugin extends JavaPlugin {
       }
 
       copyBundledLanguageFiles();
+      copyBundledAntiBotFiles();
 
       saveDefaultConfig();
 
@@ -138,15 +153,19 @@ public final class SwiftLoginPlugin extends JavaPlugin {
       this.authStateRegistry = new AuthStateRegistry();
       this.commandGate =
           new CommandGate(config != null ? config.auth().extraAllowedCommands() : List.of());
-      this.restrictionListener =
-          new RestrictionListener(
-              authStateRegistry, commandGate, messageService, schedulerAdapter, clock);
-      getServer().getPluginManager().registerEvents(restrictionListener, this);
 
       // Storage, hashing, and core account service initialization
       File storageFile = new File(getDataFolder(), config.storage().sqliteFile());
       this.accountRepository = new SqliteAccountRepository(storageFile.toPath());
       this.storageExecutor = new StorageExecutor(accountRepository);
+      this.auditService =
+          new AuditService(
+              accountRepository,
+              storageExecutor,
+              clock,
+              config.audit().enabled(),
+              config.privacy().storeIp(),
+              getLogger());
 
       int memoryKib = config.hashing().memoryKib();
       int iterations = config.hashing().iterations();
@@ -157,10 +176,34 @@ public final class SwiftLoginPlugin extends JavaPlugin {
       Argon2idHasher hasher = new Argon2idHasher(hashParams);
       this.hashService = new HashService(hasher, configuredThreads, queueSize);
 
+      Set<String> blacklist = Set.of();
+      if (config.auth().password().blacklist()) {
+        try (InputStream in =
+            PasswordBlacklist.class.getResourceAsStream("/passwords/10k-most-common.txt")) {
+          InputStream effectiveIn = in;
+          if (effectiveIn == null) {
+            effectiveIn = PasswordBlacklist.class.getResourceAsStream("/10k-most-common.txt");
+          }
+          if (effectiveIn == null) {
+            installFailClosedGuard("Password blacklist resource not found");
+            return;
+          }
+          blacklist = PasswordBlacklist.load(effectiveIn);
+        } catch (IOException e) {
+          installFailClosedGuard("Failed to load password blacklist: " + e.getMessage());
+          return;
+        }
+      }
+      this.passwordBlacklist = blacklist;
+
       NameValidator nameValidator = new NameValidator(config.auth().namePattern());
       PasswordPolicy passwordPolicy =
           new PasswordPolicy(
-              config.auth().password().minLength(), config.auth().password().maxLength());
+              config.auth().password().minLength(),
+              config.auth().password().maxLength(),
+              config.auth().password().rejectNameSubstring(),
+              config.auth().password().blacklist(),
+              blacklist);
       this.accountService =
           new AccountService(
               accountRepository,
@@ -186,7 +229,62 @@ public final class SwiftLoginPlugin extends JavaPlugin {
               schedulerAdapter,
               messageService,
               () -> this.config,
-              clock);
+              clock,
+              new SessionStore(clock),
+              null,
+              auditService,
+              Bukkit::getPlayer,
+              event -> {
+                try {
+                  Bukkit.getPluginManager().callEvent(event);
+                } catch (Throwable ignored) {
+                }
+              });
+
+      // Anti-bot service initialization
+      IpListLoader allowlistLoader =
+          new IpListLoader(
+              new File(getDataFolder(), config.antiBot().lists().allowlistFile()).toPath(),
+              getLogger());
+      IpListLoader greylistLoader =
+          new IpListLoader(
+              new File(getDataFolder(), config.antiBot().lists().greylistFile()).toPath(),
+              getLogger());
+      IpListLoader blocklistLoader =
+          new IpListLoader(
+              new File(getDataFolder(), config.antiBot().lists().blocklistFile()).toPath(),
+              getLogger());
+
+      JoinRateTracker joinRateTracker = new JoinRateTracker(clock);
+      NameSeriesTracker nameSeriesTracker = new NameSeriesTracker(clock);
+      ChallengeHistory challengeHistory = new ChallengeHistory(clock);
+      AssessmentStore assessmentStore = new AssessmentStore();
+
+      this.antiBotService =
+          new AntiBotService(
+              clock,
+              () -> this.config,
+              joinRateTracker,
+              nameSeriesTracker,
+              challengeHistory,
+              assessmentStore,
+              null,
+              allowlistLoader,
+              greylistLoader,
+              blocklistLoader,
+              auditService,
+              getLogger(),
+              messageService);
+
+      this.restrictionListener =
+          new RestrictionListener(
+              authStateRegistry,
+              commandGate,
+              messageService,
+              schedulerAdapter,
+              clock,
+              antiBotService);
+      getServer().getPluginManager().registerEvents(restrictionListener, this);
 
       this.preLoginListener =
           new PreLoginListener(
@@ -195,10 +293,20 @@ public final class SwiftLoginPlugin extends JavaPlugin {
               preLoginCache,
               messageService,
               () -> this.config,
+              coordinator.throttle(),
+              auditService,
+              antiBotService,
               getLogger());
       getServer().getPluginManager().registerEvents(preLoginListener, this);
 
-      this.joinQuitListener = new JoinQuitListener(preLoginCache, coordinator, messageService);
+      this.joinQuitListener =
+          new JoinQuitListener(
+              preLoginCache,
+              coordinator,
+              messageService,
+              antiBotService,
+              () -> this.config,
+              schedulerAdapter);
       getServer().getPluginManager().registerEvents(joinQuitListener, this);
 
       // Register player and admin commands
@@ -209,13 +317,19 @@ public final class SwiftLoginPlugin extends JavaPlugin {
               coordinator,
               schedulerAdapter,
               messageService,
-              () -> this.config);
+              () -> this.config,
+              antiBotService);
       getCommand("register").setExecutor(regCmd);
       getCommand("register").setTabCompleter(regCmd);
 
       LoginCommand loginCmd =
           new LoginCommand(
-              accountService, authStateRegistry, coordinator, schedulerAdapter, messageService);
+              accountService,
+              authStateRegistry,
+              coordinator,
+              schedulerAdapter,
+              messageService,
+              antiBotService);
       getCommand("login").setExecutor(loginCmd);
       getCommand("login").setTabCompleter(loginCmd);
 
@@ -227,6 +341,7 @@ public final class SwiftLoginPlugin extends JavaPlugin {
           new ChangePasswordCommand(
               accountService,
               authStateRegistry,
+              coordinator,
               schedulerAdapter,
               messageService,
               () -> this.config);
@@ -239,6 +354,12 @@ public final class SwiftLoginPlugin extends JavaPlugin {
       getCommand("unregister").setExecutor(unregCmd);
       getCommand("unregister").setTabCompleter(unregCmd);
 
+      CaptchaCommand captchaCmd =
+          new CaptchaCommand(
+              authStateRegistry, coordinator, antiBotService, messageService, () -> this.config);
+      getCommand("captcha").setExecutor(captchaCmd);
+      getCommand("captcha").setTabCompleter(captchaCmd);
+
       AdminCommand adminCmd =
           new AdminCommand(
               accountService,
@@ -246,9 +367,40 @@ public final class SwiftLoginPlugin extends JavaPlugin {
               schedulerAdapter,
               messageService,
               () -> this.config,
-              this::reloadConfiguration);
+              this::reloadConfiguration,
+              antiBotService);
       getCommand("swiftlogin").setExecutor(adminCmd);
       getCommand("swiftlogin").setTabCompleter(adminCmd);
+
+      // Periodic expired challenge sweep on main thread (every 1 second)
+      schedulerAdapter.runSyncTimer(
+          () -> {
+            if (antiBotService != null) {
+              antiBotService.sweepExpiredChallenges(coordinator, messageService);
+            }
+          },
+          20L,
+          20L);
+
+      // Periodic session, throttle, and anti-bot purge task (every 60 seconds)
+      schedulerAdapter.runAsyncTimer(
+          () -> {
+            coordinator.sessionStore().purgeExpired();
+            coordinator.throttle().purgeExpired();
+            if (antiBotService != null) {
+              antiBotService.purgeExpired();
+            }
+          },
+          1200L,
+          1200L);
+
+      // Periodic audit log flusher (every 2 seconds)
+      schedulerAdapter.runAsyncTimer(auditService::flushBatch, 40L, 40L);
+
+      // Audit retention purge (once after startup, then every 24 hours)
+      long oneDayTicks = 24L * 60L * 60L * 20L;
+      schedulerAdapter.runAsyncTimer(
+          () -> auditService.purgeOldLogs(config.audit().retentionDays()), 200L, oneDayTicks);
 
       // Register public API
       this.api = new SwiftLoginApiImpl(authStateRegistry, accountService);
@@ -304,6 +456,9 @@ public final class SwiftLoginPlugin extends JavaPlugin {
     if (hashService != null) {
       hashService.close();
     }
+    if (auditService != null) {
+      auditService.flushRemaining(5000);
+    }
     if (storageExecutor != null) {
       storageExecutor.close();
     }
@@ -350,6 +505,9 @@ public final class SwiftLoginPlugin extends JavaPlugin {
       if (!previousConfig.privacy().equals(newConfig.privacy())) {
         restartNeeded.add("privacy");
       }
+      if (!previousConfig.audit().equals(newConfig.audit())) {
+        restartNeeded.add("audit");
+      }
     }
 
     this.config = newConfig;
@@ -361,6 +519,25 @@ public final class SwiftLoginPlugin extends JavaPlugin {
     this.commandGate = new CommandGate(newConfig.auth().extraAllowedCommands());
     if (restrictionListener != null) {
       restrictionListener.updateCommandGate(commandGate);
+    }
+    if (coordinator != null && coordinator.throttle() != null) {
+      coordinator.throttle().updateRules(newConfig.bruteForce().toRules());
+    }
+    if (accountService != null) {
+      PasswordPolicy newPolicy =
+          new PasswordPolicy(
+              newConfig.auth().password().minLength(),
+              newConfig.auth().password().maxLength(),
+              newConfig.auth().password().rejectNameSubstring(),
+              newConfig.auth().password().blacklist(),
+              this.passwordBlacklist);
+      accountService.updatePasswordPolicy(newPolicy);
+    }
+    if (antiBotService != null) {
+      List<String> listErrors = antiBotService.reloadListsWithErrors();
+      for (String err : listErrors) {
+        sender.sendMessage("§e[Anti-Bot list warning] " + err);
+      }
     }
 
     messageService.send(sender, "admin.reload-success");
@@ -407,6 +584,16 @@ public final class SwiftLoginPlugin extends JavaPlugin {
     }
     copyIfAbsent("lang/en.yml", new File(langDir, "en.yml"));
     copyIfAbsent("lang/id.yml", new File(langDir, "id.yml"));
+  }
+
+  private void copyBundledAntiBotFiles() {
+    File antiBotDir = new File(getDataFolder(), "anti-bot");
+    if (!antiBotDir.exists() && !antiBotDir.mkdirs()) {
+      getLogger().warning("Failed to create anti-bot directory: " + antiBotDir.getPath());
+    }
+    copyIfAbsent("anti-bot/allowlist.txt", new File(antiBotDir, "allowlist.txt"));
+    copyIfAbsent("anti-bot/greylist.txt", new File(antiBotDir, "greylist.txt"));
+    copyIfAbsent("anti-bot/blocklist.txt", new File(antiBotDir, "blocklist.txt"));
   }
 
   private void copyIfAbsent(String resourcePath, File targetFile) {
@@ -517,5 +704,13 @@ public final class SwiftLoginPlugin extends JavaPlugin {
 
   public SwiftLoginApi getApi() {
     return api;
+  }
+
+  public AuditService getAuditService() {
+    return auditService;
+  }
+
+  public AntiBotService getAntiBotService() {
+    return antiBotService;
   }
 }

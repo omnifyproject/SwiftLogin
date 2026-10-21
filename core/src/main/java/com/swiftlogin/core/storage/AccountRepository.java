@@ -20,6 +20,13 @@ public interface AccountRepository extends AutoCloseable {
    */
   Optional<Account> findByNameLower(String nameLower);
 
+  /** Outcome of an account insertion attempt when subject to per-IP limits. */
+  enum InsertOutcome {
+    INSERTED,
+    NAME_EXISTS,
+    IP_LIMIT
+  }
+
   /**
    * Inserts a new account.
    *
@@ -27,6 +34,17 @@ public interface AccountRepository extends AutoCloseable {
    * @return true if inserted, false if nameLower already exists
    */
   boolean insert(NewAccount account);
+
+  /**
+   * Inserts a new account atomically subject to a maximum accounts per IP limit.
+   *
+   * @param account account to insert
+   * @param maxPerIp maximum accounts allowed from account.registeredIp() (<= 0 means unlimited)
+   * @return outcome of the insertion attempt
+   */
+  default InsertOutcome insertLimited(NewAccount account, int maxPerIp) {
+    return insert(account) ? InsertOutcome.INSERTED : InsertOutcome.NAME_EXISTS;
+  }
 
   /**
    * Updates an existing account's password hash.
@@ -53,6 +71,35 @@ public interface AccountRepository extends AutoCloseable {
    * @return true if an account was deleted, false if not found
    */
   boolean delete(String nameLower);
+
+  /**
+   * Persists a batch of audit events atomically in one transaction.
+   *
+   * @param events list of audit events to insert
+   */
+  default void insertAuditEvents(java.util.List<com.swiftlogin.core.audit.AuditEvent> events) {}
+
+  /**
+   * Queries the latest audit log entries for an account, ordered newest first.
+   *
+   * @param nameLower normalized username
+   * @param limit maximum entries to retrieve
+   * @return list of audit log events
+   */
+  default java.util.List<com.swiftlogin.core.audit.AuditEvent> findAuditLogsByName(
+      String nameLower, int limit) {
+    return java.util.List.of();
+  }
+
+  /**
+   * Deletes audit log entries with timestamps strictly older than the given cutoff.
+   *
+   * @param epochMillis cutoff timestamp in milliseconds
+   * @return number of purged entries
+   */
+  default int purgeAuditLogsOlderThan(long epochMillis) {
+    return 0;
+  }
 
   /** Closes the underlying database connection and releases resources. */
   @Override

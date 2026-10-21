@@ -121,6 +121,19 @@ class AccountServiceTest {
   }
 
   @Test
+  void registerReturnsIpLimitReachedWhenLimitHit() throws Exception {
+    char[] p1 = "Password123".toCharArray();
+    char[] p2 = "Password123".toCharArray();
+
+    RegisterResult res1 = service.register("user1", "10.0.0.1", p1, 1).get();
+    assertInstanceOf(RegisterResult.Success.class, res1);
+
+    RegisterResult res2 = service.register("user2", "10.0.0.1", p2, 1).get();
+    assertInstanceOf(RegisterResult.IpLimitReached.class, res2);
+    assertEquals(1, ((RegisterResult.IpLimitReached) res2).max());
+  }
+
+  @Test
   void loginSuccessUpdatesLoginTimestampAndIpAndZeroesPassword() throws Exception {
     service.register("Steve", "192.168.1.10", "Password123".toCharArray()).get();
 
@@ -662,6 +675,27 @@ class AccountServiceTest {
               null,
               null);
       return accounts.putIfAbsent(account.nameLower(), created) == null;
+    }
+
+    @Override
+    public InsertOutcome insertLimited(NewAccount account, int maxPerIp) {
+      if (failInsert.get()) {
+        throw new StorageException("Simulated insert failure");
+      }
+      if (maxPerIp <= 0 || account.registeredIp() == null) {
+        return insert(account) ? InsertOutcome.INSERTED : InsertOutcome.NAME_EXISTS;
+      }
+      if (accounts.containsKey(account.nameLower())) {
+        return InsertOutcome.NAME_EXISTS;
+      }
+      long ipCount =
+          accounts.values().stream()
+              .filter(a -> account.registeredIp().equals(a.registeredIp()))
+              .count();
+      if (ipCount >= maxPerIp) {
+        return InsertOutcome.IP_LIMIT;
+      }
+      return insert(account) ? InsertOutcome.INSERTED : InsertOutcome.NAME_EXISTS;
     }
 
     @Override

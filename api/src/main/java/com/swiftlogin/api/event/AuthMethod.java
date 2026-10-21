@@ -10,5 +10,8 @@ public enum AuthMethod {
   REGISTER,
 
   /** Player was force-authenticated by an administrator. */
-  FORCED
+  FORCED,
+
+  /** Player was automatically authenticated via an active session. */
+  SESSION
 }

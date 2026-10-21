@@ -1,0 +1,13 @@
+{
+  "name": "swiftlogin-botsim",
+  "version": "1.0.0",
+  "description": "Anti-bot simulation tool for testing SwiftLogin on Paper servers",
+  "main": "index.js",
+  "scripts": {
+    "start": "node index.js"
+  },
+  "dependencies": {
+    "mineflayer": "4.39.0"
+  },
+  "private": true
+}

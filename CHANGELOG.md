@@ -7,7 +7,41 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
 
 ## [Unreleased]
 
-### Added
+- Anti-bot foundation data structures and heuristic analysis engines (`CidrSet`, `IpListLoader`, `JoinRateTracker`, `NameHeuristics`, `NameSeriesTracker`).
+- CIDR IP address set parsing with O(log n) binary search over sorted merged intervals, IPv4-mapped IPv6 unwrapping, prefix validation (/8 for IPv4, /16 for IPv6), and line-numbered error recovery.
+- Bundled template IP list files (`anti-bot/allowlist.txt`, `greylist.txt`, `blocklist.txt`) and atomic file reloading (`IpListLoader`).
+- DNS-free literal IP key extraction (`IpPolicy.keyFromText`) for database-stored addresses.
+- Global and per-IP join rate frequency tracking (`JoinRateTracker`) using 1-second buckets and 100,000 capacity bounds.
+- Username heuristic analysis (`NameHeuristics`) with regex matching, digit-heavy ratio testing, and automated series key clustering (`NameSeriesTracker`).
+- Configuration specification version 3 with comprehensive validated `anti-bot.*` settings block and `docs/ANTIBOT.md` documentation.
+- Pure risk scoring engine (`RiskEngine`, `RiskAssessment`, `RiskPresets`, `Signal`, `RiskInput`, `AssessmentStore`) with overridable signal weights, ring-buffered forensic history, and observe/enforce modes.
+- In-memory captcha challenge subsystem (`ChallengeService`, `ChallengeHistory`) generating secure disambiguated codes with constant-time verification, bounded attempts, and `/captcha` (`/verify`) enforcement.
+- Post-join client brand and locale heuristic inspection via non-deprecated Paper 1.18.2 APIs.
+- Automated join flood attack mode detection (`AttackMode`) tracking 10-second connection rates with cooldown recovery and manual administrative lockdown.
+- Anti-bot administrative commands (`/swiftlogin antibot status`, `/swiftlogin antibot lockdown <on|off>`, `/swiftlogin antibot score <player>`) and tab completion.
+- Hot list reloading with syntax/IO error reporting to sender via `/swiftlogin reload`.
+- Node.js bot simulator tool (`tools/botsim`) using Mineflayer to test join floods and attack mode responsiveness against local servers.
+
+- Schema version 3 migration adding `audit_log` table with indexes on `(name_lower, at)` and `(at)`.
+- Non-blocking security and administrative event auditing service (`AuditService`, `AuditEvent`, `AuditType`, `AuditDetail`) with bounded memory buffer (10,000 events) and rate-limited drop warnings under flood.
+- Periodic batch persistence every 2 seconds on the storage executor thread and graceful shutdown queue flushing.
+- Automated audit log retention pruning (`audit.retention-days: 90`) every 24 hours.
+- Administrative audit inspection command (`/swiftlogin audit <player> [count]`) displaying chronological forensic records in UTC.
+- Audit instrumentation across authentication, lockout, session restoration, pre-login denials, registration limits, and administrative commands.
+- Common password blacklist loading from bundled SecLists 10k dataset (`PasswordBlacklist`) with automatic whitespace/comment stripping and case-normalization.
+- Expanded password complexity verification (`PasswordPolicy`) enforcing checks against common passwords, username substring containment, and single repeated characters in strict evaluation order.
+- Configurable password complexity options (`auth.password.blacklist`, `auth.password.reject-name-substring`).
+- Bundled third-party license notices (`THIRD_PARTY_NOTICES.txt`) packaged into plugin shadow jar for SecLists and Bouncy Castle distributions.
+- Schema version 2 migration creating `idx_accounts_registered_ip` index on `accounts(registered_ip)`.
+- Atomic per-IP account registration limiting (`AccountRepository.insertLimited`, `RegisterResult.IpLimitReached`) configured via `registration.max-accounts-per-ip`.
+- Bypass permission `swiftlogin.bypass.ip-limit` allowing privileged users to bypass registration IP limits.
+- Multi-scope login failure throttle (`LoginThrottle`) supporting `NAME_IP`, `IP`, and `NAME` scopes with exponential backoff and memory exhaustion protection.
+- Duration formatting utility (`DurationFormat`) rendering compact time strings.
+- Administrative unlock subcommands (`/swiftlogin unlock <player>` and `/swiftlogin unlock-ip <ip>`) and tab completion.
+- IP-based early connection rejection (`error.ip-locked`) in `AsyncPlayerPreLoginEvent`.
+- IP policy evaluation (`IpPolicy`) with IPv4 canonicalization, IPv6 /64 prefix aggregation, loopback usability handling, and address exemption.
+- In-memory auto-login session management (`SessionStore`) bound to name and IP keys with 50,000 capacity limit and periodic cleanup.
+- Configurable auto-login session restoration on join (`AuthMethod.SESSION`) and automatic invalidation on logout, password changes, unregistration, and admin actions.
 - Multi-module Gradle build (`core`, `platform-paper`, `api`) targeting Java 17 and Paper 1.18.2 API.
 - Plugin bootstrap with Paper platform detection and `ParsedVersion` parsing.
 - Scheduler adapter interface and Bukkit scheduler implementation.

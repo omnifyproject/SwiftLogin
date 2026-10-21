@@ -18,6 +18,7 @@ import com.swiftlogin.platform.paper.scheduler.SchedulerAdapter;
 import com.swiftlogin.platform.paper.scheduler.Task;
 import java.lang.reflect.Proxy;
 import java.net.InetAddress;
+import java.net.InetSocketAddress;
 import java.time.Clock;
 import java.time.Instant;
 import java.time.ZoneOffset;
@@ -87,6 +88,11 @@ class PreLoginAndJoinQuitListenerTest {
     }
 
     @Override
+    public Task runAsyncTimer(Runnable task, long delayTicks, long periodTicks) {
+      return () -> {};
+    }
+
+    @Override
     public boolean isMainThread() {
       return true;
     }
@@ -136,12 +142,14 @@ class PreLoginAndJoinQuitListenerTest {
             List.of());
     this.config =
         new SwiftLoginConfig(
-            1,
+            2,
             "en",
             authConfig,
             new SwiftLoginConfig.HashingConfig(65536, 3, 1, 2, 64),
             new SwiftLoginConfig.StorageConfig("sqlite", "accounts.db"),
-            new SwiftLoginConfig.PrivacyConfig(false));
+            new SwiftLoginConfig.PrivacyConfig(false),
+            new SwiftLoginConfig.IpConfig(true, List.of()),
+            new SwiftLoginConfig.SessionConfig(false, 10));
 
     this.coordinator =
         new PlayerAuthCoordinator(
@@ -256,6 +264,8 @@ class PreLoginAndJoinQuitListenerTest {
                   return null;
                 case "sendMessage":
                   return null;
+                case "getAddress":
+                  return new InetSocketAddress("198.51.100.1", 25565);
                 case "equals":
                   return proxy == args[0];
                 case "hashCode":
@@ -438,6 +448,67 @@ class PreLoginAndJoinQuitListenerTest {
 
     assertFalse(authStateRegistry.get("Alex").isPresent());
     assertFalse(reservations.isReserved("Alex"));
+    coordinator.shutdown();
+  }
+
+  @Test
+  void joinWithActiveSessionRestoresAuthenticationAutomatically() {
+    this.config =
+        new SwiftLoginConfig(
+            2,
+            "en",
+            config.auth(),
+            config.hashing(),
+            config.storage(),
+            config.privacy(),
+            new SwiftLoginConfig.IpConfig(true, List.of()),
+            new SwiftLoginConfig.SessionConfig(true, 10));
+
+    UUID uuid = UUID.randomUUID();
+    coordinator.sessionStore().remember("Steve", "198.51.100.1", java.time.Duration.ofMinutes(10));
+    preLoginCache.put(uuid, "Steve", true);
+
+    AtomicBoolean online = new AtomicBoolean(true);
+    AtomicReference<Component> kickedReason = new AtomicReference<>();
+    Player player = createMockPlayer(uuid, "Steve", online, kickedReason);
+
+    JoinQuitListener listener = new JoinQuitListener(preLoginCache, coordinator, messageService);
+    PlayerJoinEvent joinEvent = new PlayerJoinEvent(player, (Component) null);
+    listener.onPlayerJoin(joinEvent);
+
+    assertTrue(online.get());
+    assertEquals(Optional.of(AuthState.AUTHENTICATED), authStateRegistry.get("Steve"));
+    assertFalse(coordinator.pendingSessions().containsKey(uuid));
+    coordinator.shutdown();
+  }
+
+  @Test
+  void quitWhenAuthenticatedSavesSessionIfEnabled() {
+    this.config =
+        new SwiftLoginConfig(
+            2,
+            "en",
+            config.auth(),
+            config.hashing(),
+            config.storage(),
+            config.privacy(),
+            new SwiftLoginConfig.IpConfig(true, List.of()),
+            new SwiftLoginConfig.SessionConfig(true, 10));
+
+    UUID uuid = UUID.randomUUID();
+    coordinator.setAuthenticated(
+        createMockPlayer(uuid, "Steve", new AtomicBoolean(true), new AtomicReference<>()),
+        com.swiftlogin.api.event.AuthMethod.LOGIN);
+
+    Player player =
+        createMockPlayer(uuid, "Steve", new AtomicBoolean(true), new AtomicReference<>());
+    JoinQuitListener listener = new JoinQuitListener(preLoginCache, coordinator, messageService);
+
+    PlayerQuitEvent quitEvent =
+        new PlayerQuitEvent(player, (Component) null, PlayerQuitEvent.QuitReason.DISCONNECTED);
+    listener.onPlayerQuit(quitEvent);
+
+    assertTrue(coordinator.sessionStore().tryRestore("Steve", "198.51.100.1"));
     coordinator.shutdown();
   }
 }

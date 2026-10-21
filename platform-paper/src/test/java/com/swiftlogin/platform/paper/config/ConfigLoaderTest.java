@@ -23,7 +23,7 @@ class ConfigLoaderTest {
 
   private String validBaseYaml() {
     return """
-        config-version: 1
+        config-version: 3
         language: en
         auth:
           login-timeout-seconds: 60
@@ -64,6 +64,8 @@ class ConfigLoaderTest {
     assertTrue(config.auth().requirePasswordConfirmation());
     assertEquals(8, config.auth().password().minLength());
     assertEquals(64, config.auth().password().maxLength());
+    assertTrue(config.auth().password().blacklist());
+    assertTrue(config.auth().password().rejectNameSubstring());
     assertEquals(List.of("help", "rules"), config.auth().extraAllowedCommands());
     assertEquals(19456, config.hashing().memoryKib());
     assertEquals("sqlite", config.storage().type());
@@ -273,7 +275,7 @@ class ConfigLoaderTest {
     ConfigLoadResult result = ConfigLoader.load(emptyConfig);
     assertTrue(result.isValid());
     SwiftLoginConfig config = result.config().get();
-    assertEquals(1, config.configVersion());
+    assertEquals(3, config.configVersion());
     assertEquals("en", config.language());
     assertEquals(60, config.auth().loginTimeoutSeconds());
     assertEquals(10, config.auth().reminderIntervalSeconds());
@@ -281,5 +283,277 @@ class ConfigLoaderTest {
     assertEquals(19456, config.hashing().memoryKib());
     assertEquals("sqlite", config.storage().type());
     assertEquals("accounts.db", config.storage().sqliteFile());
+    assertTrue(config.ip().treatLoopbackAsUnusable());
+    assertTrue(config.ip().exemptAddresses().isEmpty());
+    assertFalse(config.session().enabled());
+    assertEquals(10, config.session().timeoutMinutes());
+  }
+
+  @Test
+  void validatesSessionTimeoutMinutes() {
+    YamlConfiguration low = parseYaml(validBaseYaml());
+    low.set("session.timeout-minutes", 0);
+    ConfigLoadResult lowResult = ConfigLoader.load(low);
+    assertFalse(lowResult.isValid());
+    assertTrue(lowResult.errors().stream().anyMatch(e -> e.contains("session.timeout-minutes")));
+
+    YamlConfiguration high = parseYaml(validBaseYaml());
+    high.set("session.timeout-minutes", 1441);
+    ConfigLoadResult highResult = ConfigLoader.load(high);
+    assertFalse(highResult.isValid());
+    assertTrue(highResult.errors().stream().anyMatch(e -> e.contains("session.timeout-minutes")));
+
+    YamlConfiguration validMin = parseYaml(validBaseYaml());
+    validMin.set("session.timeout-minutes", 1);
+    assertTrue(ConfigLoader.load(validMin).isValid());
+
+    YamlConfiguration validMax = parseYaml(validBaseYaml());
+    validMax.set("session.timeout-minutes", 1440);
+    assertTrue(ConfigLoader.load(validMax).isValid());
+  }
+
+  @Test
+  void loadsIpAndSessionConfigOptions() {
+    YamlConfiguration cfg = parseYaml(validBaseYaml());
+    cfg.set("ip.treat-loopback-as-unusable", false);
+    cfg.set("ip.exempt-addresses", List.of("127.0.0.1", "10.0.0.1"));
+    cfg.set("session.enabled", true);
+    cfg.set("session.timeout-minutes", 30);
+
+    ConfigLoadResult result = ConfigLoader.load(cfg);
+    assertTrue(result.isValid());
+    SwiftLoginConfig config = result.config().get();
+    assertFalse(config.ip().treatLoopbackAsUnusable());
+    assertEquals(List.of("127.0.0.1", "10.0.0.1"), config.ip().exemptAddresses());
+    assertTrue(config.session().enabled());
+    assertEquals(30, config.session().timeoutMinutes());
+  }
+
+  @Test
+  void loadsBruteForceConfigDefaults() {
+    YamlConfiguration cfg = parseYaml(validBaseYaml());
+    ConfigLoadResult result = ConfigLoader.load(cfg);
+    assertTrue(result.isValid());
+    SwiftLoginConfig config = result.config().get();
+    assertTrue(config.bruteForce().enabled());
+    assertEquals(600, config.bruteForce().windowSeconds());
+    assertEquals(2, config.bruteForce().backoffMultiplier());
+    assertEquals(3600, config.bruteForce().maxLockSeconds());
+    assertEquals(5, config.bruteForce().nameIp().maxFailures());
+    assertEquals(60, config.bruteForce().nameIp().baseLockSeconds());
+    assertEquals(15, config.bruteForce().ip().maxFailures());
+    assertEquals(120, config.bruteForce().ip().baseLockSeconds());
+    assertEquals(30, config.bruteForce().name().maxFailures());
+    assertEquals(60, config.bruteForce().name().baseLockSeconds());
+  }
+
+  @Test
+  void validatesBruteForceConfigRanges() {
+    YamlConfiguration lowWindow = parseYaml(validBaseYaml());
+    lowWindow.set("brute-force.window-seconds", 5);
+    assertFalse(ConfigLoader.load(lowWindow).isValid());
+
+    YamlConfiguration highWindow = parseYaml(validBaseYaml());
+    highWindow.set("brute-force.window-seconds", 86401);
+    assertFalse(ConfigLoader.load(highWindow).isValid());
+
+    YamlConfiguration lowBackoff = parseYaml(validBaseYaml());
+    lowBackoff.set("brute-force.backoff-multiplier", 0);
+    assertFalse(ConfigLoader.load(lowBackoff).isValid());
+
+    YamlConfiguration lowMaxFailures = parseYaml(validBaseYaml());
+    lowMaxFailures.set("brute-force.name-ip.max-failures", 0);
+    assertFalse(ConfigLoader.load(lowMaxFailures).isValid());
+  }
+
+  @Test
+  void loadsRegistrationConfigDefaults() {
+    YamlConfiguration cfg = parseYaml(validBaseYaml());
+    ConfigLoadResult result = ConfigLoader.load(cfg);
+    assertTrue(result.isValid());
+    assertEquals(3, result.config().get().registration().maxAccountsPerIp());
+  }
+
+  @Test
+  void validatesRegistrationMaxAccountsPerIpRanges() {
+    YamlConfiguration low = parseYaml(validBaseYaml());
+    low.set("registration.max-accounts-per-ip", -1);
+    assertFalse(ConfigLoader.load(low).isValid());
+
+    YamlConfiguration high = parseYaml(validBaseYaml());
+    high.set("registration.max-accounts-per-ip", 51);
+    assertFalse(ConfigLoader.load(high).isValid());
+
+    YamlConfiguration validZero = parseYaml(validBaseYaml());
+    validZero.set("registration.max-accounts-per-ip", 0);
+    assertTrue(ConfigLoader.load(validZero).isValid());
+
+    YamlConfiguration validFifty = parseYaml(validBaseYaml());
+    validFifty.set("registration.max-accounts-per-ip", 50);
+    assertTrue(ConfigLoader.load(validFifty).isValid());
+  }
+
+  @Test
+  void validatesRegistrationLimitRequiresStoreIp() {
+    YamlConfiguration invalid = parseYaml(validBaseYaml());
+    invalid.set("registration.max-accounts-per-ip", 3);
+    invalid.set("privacy.store-ip", false);
+    ConfigLoadResult result = ConfigLoader.load(invalid);
+    assertFalse(result.isValid());
+    assertTrue(
+        result.errors().stream()
+            .anyMatch(
+                e ->
+                    e.contains("registration.max-accounts-per-ip")
+                        && e.contains("privacy.store-ip")));
+
+    YamlConfiguration validDisabledLimit = parseYaml(validBaseYaml());
+    validDisabledLimit.set("registration.max-accounts-per-ip", 0);
+    validDisabledLimit.set("privacy.store-ip", false);
+    assertTrue(ConfigLoader.load(validDisabledLimit).isValid());
+  }
+
+  @Test
+  void loadsCustomPasswordPolicyOptions() {
+    YamlConfiguration yaml = parseYaml(validBaseYaml());
+    yaml.set("auth.password.blacklist", false);
+    yaml.set("auth.password.reject-name-substring", false);
+    ConfigLoadResult result = ConfigLoader.load(yaml);
+    assertTrue(result.isValid());
+    SwiftLoginConfig config = result.config().orElseThrow();
+    assertFalse(config.auth().password().blacklist());
+    assertFalse(config.auth().password().rejectNameSubstring());
+  }
+
+  @Test
+  void validatesAuditConfig() {
+    YamlConfiguration low = parseYaml(validBaseYaml());
+    low.set("audit.retention-days", 0);
+    assertFalse(ConfigLoader.load(low).isValid());
+
+    YamlConfiguration high = parseYaml(validBaseYaml());
+    high.set("audit.retention-days", 3651);
+    assertFalse(ConfigLoader.load(high).isValid());
+
+    YamlConfiguration valid = parseYaml(validBaseYaml());
+    valid.set("audit.enabled", false);
+    valid.set("audit.retention-days", 180);
+    ConfigLoadResult result = ConfigLoader.load(valid);
+    assertTrue(result.isValid());
+    SwiftLoginConfig config = result.config().orElseThrow();
+    assertFalse(config.audit().enabled());
+    assertEquals(180, config.audit().retentionDays());
+  }
+
+  @Test
+  void loadsAntiBotDefaults() {
+    ConfigLoadResult result = ConfigLoader.load(parseYaml(validBaseYaml()));
+    assertTrue(result.isValid());
+    SwiftLoginConfig.AntiBotConfig antiBot = result.config().orElseThrow().antiBot();
+    assertTrue(antiBot.enabled());
+    assertEquals("enforce", antiBot.mode());
+    assertEquals("strict", antiBot.preset());
+    assertEquals(0, antiBot.challengeThreshold());
+    assertEquals(0, antiBot.denyThreshold());
+    assertEquals("anti-bot/allowlist.txt", antiBot.lists().allowlistFile());
+    assertEquals(60, antiBot.joinRate().windowSeconds());
+    assertTrue(antiBot.names().seriesDetection());
+    assertEquals(600, antiBot.names().seriesWindowSeconds());
+    assertEquals(3, antiBot.client().brandCheckDelaySeconds());
+    assertEquals(5, antiBot.challenge().codeLength());
+    assertEquals(30, antiBot.challenge().ttlSeconds());
+    assertEquals(3, antiBot.challenge().maxAttempts());
+    assertTrue(antiBot.attackMode().enabled());
+    assertEquals(120, antiBot.attackMode().cooldownSeconds());
+    assertTrue(antiBot.weights().isEmpty());
+  }
+
+  @Test
+  void validatesAntiBotPresetAndMode() {
+    YamlConfiguration badPreset = parseYaml(validBaseYaml());
+    badPreset.set("anti-bot.preset", "ultra");
+    assertFalse(ConfigLoader.load(badPreset).isValid());
+
+    YamlConfiguration goodPreset = parseYaml(validBaseYaml());
+    goodPreset.set("anti-bot.preset", "paranoid");
+    assertTrue(ConfigLoader.load(goodPreset).isValid());
+
+    YamlConfiguration badMode = parseYaml(validBaseYaml());
+    badMode.set("anti-bot.mode", "invalid_mode");
+    assertFalse(ConfigLoader.load(badMode).isValid());
+
+    YamlConfiguration goodMode = parseYaml(validBaseYaml());
+    goodMode.set("anti-bot.mode", "observe");
+    assertTrue(ConfigLoader.load(goodMode).isValid());
+  }
+
+  @Test
+  void validatesAntiBotListPaths() {
+    YamlConfiguration dotDot = parseYaml(validBaseYaml());
+    dotDot.set("anti-bot.lists.allowlist-file", "../secret.txt");
+    assertFalse(ConfigLoader.load(dotDot).isValid());
+
+    YamlConfiguration blank = parseYaml(validBaseYaml());
+    blank.set("anti-bot.lists.blocklist-file", "");
+    assertFalse(ConfigLoader.load(blank).isValid());
+  }
+
+  @Test
+  void validatesAntiBotNumericRanges() {
+    YamlConfiguration cfg = parseYaml(validBaseYaml());
+    cfg.set("anti-bot.join-rate.window-seconds", 5); // < 10
+    assertFalse(ConfigLoader.load(cfg).isValid());
+
+    cfg = parseYaml(validBaseYaml());
+    cfg.set("anti-bot.client.brand-check-delay-seconds", 35); // > 30
+    assertFalse(ConfigLoader.load(cfg).isValid());
+
+    cfg = parseYaml(validBaseYaml());
+    cfg.set("anti-bot.challenge.code-length", 3); // < 4
+    assertFalse(ConfigLoader.load(cfg).isValid());
+
+    cfg = parseYaml(validBaseYaml());
+    cfg.set("anti-bot.challenge.ttl-seconds", 150); // > 120
+    assertFalse(ConfigLoader.load(cfg).isValid());
+
+    cfg = parseYaml(validBaseYaml());
+    cfg.set("anti-bot.challenge.max-attempts", 0); // < 1
+    assertFalse(ConfigLoader.load(cfg).isValid());
+
+    cfg = parseYaml(validBaseYaml());
+    cfg.set("anti-bot.attack-mode.cooldown-seconds", 10); // < 30
+    assertFalse(ConfigLoader.load(cfg).isValid());
+  }
+
+  @Test
+  void validatesAntiBotNamesPatterns() {
+    YamlConfiguration cfg = parseYaml(validBaseYaml());
+    cfg.set("anti-bot.names.suspicious-patterns", List.of("[a-z", "^bot.*"));
+    ConfigLoadResult result = ConfigLoader.load(cfg);
+    assertFalse(result.isValid());
+    assertTrue(result.errors().stream().anyMatch(e -> e.contains("invalid regular expression")));
+  }
+
+  @Test
+  void validatesAntiBotWeights() {
+    YamlConfiguration cfg = parseYaml(validBaseYaml());
+    cfg.set("anti-bot.weights.unknown-signal", 50);
+    ConfigLoadResult badSignal = ConfigLoader.load(cfg);
+    assertFalse(badSignal.isValid());
+    assertTrue(badSignal.errors().stream().anyMatch(e -> e.contains("unknown signal code")));
+
+    cfg = parseYaml(validBaseYaml());
+    cfg.set("anti-bot.weights.greylist", 250); // > 200
+    ConfigLoadResult badWeight = ConfigLoader.load(cfg);
+    assertFalse(badWeight.isValid());
+    assertTrue(badWeight.errors().stream().anyMatch(e -> e.contains("between -100 and 200")));
+
+    cfg = parseYaml(validBaseYaml());
+    cfg.set("anti-bot.weights.greylist", 30);
+    cfg.set("anti-bot.weights.trusted-return", -50);
+    ConfigLoadResult goodWeight = ConfigLoader.load(cfg);
+    assertTrue(goodWeight.isValid());
+    assertEquals(30, goodWeight.config().orElseThrow().antiBot().weights().get("greylist"));
+    assertEquals(-50, goodWeight.config().orElseThrow().antiBot().weights().get("trusted-return"));
   }
 }

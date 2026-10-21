@@ -17,7 +17,11 @@ public final class CommandGate {
           "swiftlogin:login",
           "swiftlogin:l",
           "swiftlogin:register",
-          "swiftlogin:reg");
+          "swiftlogin:reg",
+          "captcha",
+          "verify",
+          "swiftlogin:captcha",
+          "swiftlogin:verify");
 
   private final Set<String> allowedCommands;
 

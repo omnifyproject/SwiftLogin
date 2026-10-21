@@ -3,6 +3,7 @@ package com.swiftlogin.platform.paper.listener;
 import com.swiftlogin.core.account.NameNormalizer;
 import com.swiftlogin.core.auth.AuthState;
 import com.swiftlogin.core.auth.AuthStateRegistry;
+import com.swiftlogin.platform.paper.antibot.AntiBotService;
 import com.swiftlogin.platform.paper.message.MessageService;
 import com.swiftlogin.platform.paper.scheduler.SchedulerAdapter;
 import io.papermc.paper.event.player.AsyncChatEvent;
@@ -58,6 +59,8 @@ public final class RestrictionListener implements Listener {
   private final Clock clock;
   private final ConcurrentHashMap<UUID, Long> lastReminderMillis = new ConcurrentHashMap<>();
 
+  private final AntiBotService antiBotService;
+
   public void updateCommandGate(CommandGate commandGate) {
     this.commandGate = Objects.requireNonNull(commandGate, "commandGate cannot be null");
   }
@@ -68,6 +71,16 @@ public final class RestrictionListener implements Listener {
       MessageService messageService,
       SchedulerAdapter schedulerAdapter,
       Clock clock) {
+    this(authStateRegistry, commandGate, messageService, schedulerAdapter, clock, null);
+  }
+
+  public RestrictionListener(
+      AuthStateRegistry authStateRegistry,
+      CommandGate commandGate,
+      MessageService messageService,
+      SchedulerAdapter schedulerAdapter,
+      Clock clock,
+      AntiBotService antiBotService) {
     this.authStateRegistry =
         Objects.requireNonNull(authStateRegistry, "authStateRegistry cannot be null");
     this.commandGate = Objects.requireNonNull(commandGate, "commandGate cannot be null");
@@ -75,6 +88,7 @@ public final class RestrictionListener implements Listener {
     this.schedulerAdapter =
         Objects.requireNonNull(schedulerAdapter, "schedulerAdapter cannot be null");
     this.clock = Objects.requireNonNull(clock, "clock cannot be null");
+    this.antiBotService = antiBotService;
   }
 
   private boolean isUnauthenticated(Player player) {
@@ -105,6 +119,11 @@ public final class RestrictionListener implements Listener {
     lastReminderMillis.put(uuid, now);
 
     String nameKey = NameNormalizer.toKey(player.getName());
+    if (antiBotService != null && antiBotService.challengeService().isPending(nameKey)) {
+      messageService.send(player, "challenge.required");
+      return;
+    }
+
     AuthState state = authStateRegistry.get(nameKey).orElse(AuthState.UNAUTHENTICATED_REGISTERED);
     String key =
         (state == AuthState.UNAUTHENTICATED_NEW)

@@ -15,6 +15,7 @@ import java.sql.Connection;
 import java.sql.DriverManager;
 import java.sql.ResultSet;
 import java.sql.Statement;
+import java.util.List;
 import java.util.Optional;
 import org.junit.jupiter.api.Test;
 import org.junit.jupiter.api.io.TempDir;
@@ -133,17 +134,106 @@ class SqliteAccountRepositoryTest {
   }
 
   @Test
-  void migratingFreshFileSetsUserVersionToOne(@TempDir Path tempDir) throws Exception {
+  void migratingFreshFileSetsUserVersionToThree(@TempDir Path tempDir) throws Exception {
     Path dbFile = tempDir.resolve("fresh.db");
     try (SqliteAccountRepository repository = new SqliteAccountRepository(dbFile)) {
       assertNotNull(repository);
     }
 
     try (Connection conn = DriverManager.getConnection("jdbc:sqlite:" + dbFile.toAbsolutePath());
-        Statement stmt = conn.createStatement();
-        ResultSet rs = stmt.executeQuery("PRAGMA user_version;")) {
-      assertTrue(rs.next());
-      assertEquals(1, rs.getInt(1));
+        Statement stmt = conn.createStatement()) {
+      try (ResultSet rs = stmt.executeQuery("PRAGMA user_version;")) {
+        assertTrue(rs.next());
+        assertEquals(3, rs.getInt(1));
+      }
+      try (ResultSet rs =
+          stmt.executeQuery(
+              "SELECT name FROM sqlite_master WHERE type='index' AND name='idx_accounts_registered_ip';")) {
+        assertTrue(rs.next(), "idx_accounts_registered_ip should exist");
+      }
+      try (ResultSet rs =
+          stmt.executeQuery(
+              "SELECT name FROM sqlite_master WHERE type='table' AND name='audit_log';")) {
+        assertTrue(rs.next(), "audit_log table should exist");
+      }
+      try (ResultSet rs =
+          stmt.executeQuery(
+              "SELECT name FROM sqlite_master WHERE type='index' AND name='idx_audit_name_at';")) {
+        assertTrue(rs.next(), "idx_audit_name_at should exist");
+      }
+      try (ResultSet rs =
+          stmt.executeQuery(
+              "SELECT name FROM sqlite_master WHERE type='index' AND name='idx_audit_at';")) {
+        assertTrue(rs.next(), "idx_audit_at should exist");
+      }
+    }
+  }
+
+  @Test
+  void migratesChain1To3WithDataRetained(@TempDir Path tempDir) throws Exception {
+    Path dbFile = tempDir.resolve("v1_chain.db");
+    // Manually create schema version 1 and populate with a record
+    try (Connection conn = DriverManager.getConnection("jdbc:sqlite:" + dbFile.toAbsolutePath());
+        Statement stmt = conn.createStatement()) {
+      stmt.execute(
+          """
+          CREATE TABLE accounts (
+            id            INTEGER PRIMARY KEY AUTOINCREMENT,
+            name_lower    TEXT    NOT NULL UNIQUE,
+            real_name     TEXT    NOT NULL,
+            password_hash TEXT    NOT NULL,
+            registered_at INTEGER NOT NULL,
+            registered_ip TEXT,
+            last_login_at INTEGER,
+            last_ip       TEXT
+          );
+          """);
+      stmt.execute("CREATE INDEX idx_accounts_last_ip ON accounts(last_ip);");
+      stmt.execute(
+          "INSERT INTO accounts (name_lower, real_name, password_hash, registered_at, registered_ip) "
+              + "VALUES ('notch', 'Notch', 'hash-notch', 1700000000000, '1.2.3.4');");
+      stmt.execute("PRAGMA user_version = 1;");
+    }
+
+    // Now open via repository to trigger migrations 2 and 3
+    try (SqliteAccountRepository repository = new SqliteAccountRepository(dbFile)) {
+      Optional<Account> found = repository.findByNameLower("notch");
+      assertTrue(found.isPresent());
+      Account account = found.get();
+      assertEquals("notch", account.nameLower());
+      assertEquals("Notch", account.realName());
+      assertEquals("hash-notch", account.passwordHash());
+      assertEquals(1700000000000L, account.registeredAt());
+      assertEquals("1.2.3.4", account.registeredIp());
+    }
+
+    // Verify user_version is 3 and tables/indexes exist
+    try (Connection conn = DriverManager.getConnection("jdbc:sqlite:" + dbFile.toAbsolutePath());
+        Statement stmt = conn.createStatement()) {
+      try (ResultSet rs = stmt.executeQuery("PRAGMA user_version;")) {
+        assertTrue(rs.next());
+        assertEquals(3, rs.getInt(1));
+      }
+      try (ResultSet rs =
+          stmt.executeQuery(
+              "SELECT name FROM sqlite_master WHERE type='index' AND name='idx_accounts_registered_ip';")) {
+        assertTrue(rs.next(), "idx_accounts_registered_ip index must be present after migration");
+      }
+      try (ResultSet rs =
+          stmt.executeQuery(
+              "SELECT name FROM sqlite_master WHERE type='table' AND name='audit_log';")) {
+        assertTrue(rs.next(), "audit_log table must be present after migration");
+      }
+      try (ResultSet rs =
+          stmt.executeQuery(
+              "SELECT name FROM sqlite_master WHERE type='index' AND name='idx_audit_name_at';")) {
+        assertTrue(rs.next(), "idx_audit_name_at must be present after migration");
+      }
+      try (ResultSet rs =
+          stmt.executeQuery(
+              "SELECT name FROM sqlite_master WHERE type='index' AND name='idx_audit_at';")) {
+        assertTrue(rs.next(), "idx_audit_at must be present after migration");
+      }
     }
   }
 
@@ -159,5 +249,164 @@ class SqliteAccountRepositoryTest {
     StorageException ex =
         assertThrows(StorageException.class, () -> new SqliteAccountRepository(dbFile));
     assertTrue(ex.getMessage().contains("newer than supported version"));
+  }
+
+  @Test
+  void insertLimitedOutcomes(@TempDir Path tempDir) {
+    Path dbFile = tempDir.resolve("limited.db");
+    try (SqliteAccountRepository repository = new SqliteAccountRepository(dbFile)) {
+      String ip = "192.168.1.10";
+      NewAccount acc1 = new NewAccount("user1", "User1", "h1", 1000L, ip);
+      assertEquals(AccountRepository.InsertOutcome.INSERTED, repository.insertLimited(acc1, 2));
+
+      // Duplicate name
+      NewAccount acc1Dup = new NewAccount("user1", "User1", "h1", 1000L, ip);
+      assertEquals(
+          AccountRepository.InsertOutcome.NAME_EXISTS, repository.insertLimited(acc1Dup, 2));
+
+      // 2nd account from same IP with limit 2 -> INSERTED
+      NewAccount acc2 = new NewAccount("user2", "User2", "h2", 2000L, ip);
+      assertEquals(AccountRepository.InsertOutcome.INSERTED, repository.insertLimited(acc2, 2));
+
+      // 3rd account from same IP with limit 2 -> IP_LIMIT
+      NewAccount acc3 = new NewAccount("user3", "User3", "h3", 3000L, ip);
+      assertEquals(AccountRepository.InsertOutcome.IP_LIMIT, repository.insertLimited(acc3, 2));
+
+      // Limit 0 or negative bypasses IP check
+      NewAccount acc4 = new NewAccount("user4", "User4", "h4", 4000L, ip);
+      assertEquals(AccountRepository.InsertOutcome.INSERTED, repository.insertLimited(acc4, 0));
+    }
+  }
+
+  @Test
+  void insertLimitedConcurrencyTest(@TempDir Path tempDir) throws Exception {
+    Path dbFile = tempDir.resolve("concurrent.db");
+    try (SqliteAccountRepository repository = new SqliteAccountRepository(dbFile)) {
+      String ip = "10.0.0.50";
+      int limit = 3;
+      int threads = 10;
+      java.util.concurrent.ExecutorService pool =
+          java.util.concurrent.Executors.newFixedThreadPool(threads);
+      java.util.concurrent.CountDownLatch startLatch = new java.util.concurrent.CountDownLatch(1);
+      java.util.concurrent.atomic.AtomicInteger insertedCount =
+          new java.util.concurrent.atomic.AtomicInteger();
+      java.util.concurrent.atomic.AtomicInteger ipLimitCount =
+          new java.util.concurrent.atomic.AtomicInteger();
+
+      java.util.List<java.util.concurrent.Future<?>> futures = new java.util.ArrayList<>();
+      for (int i = 0; i < threads; i++) {
+        final int id = i;
+        futures.add(
+            pool.submit(
+                () -> {
+                  try {
+                    startLatch.await();
+                    NewAccount acc =
+                        new NewAccount(
+                            "concurrent" + id, "Concurrent" + id, "hash" + id, 1000L + id, ip);
+                    AccountRepository.InsertOutcome outcome = repository.insertLimited(acc, limit);
+                    if (outcome == AccountRepository.InsertOutcome.INSERTED) {
+                      insertedCount.incrementAndGet();
+                    } else if (outcome == AccountRepository.InsertOutcome.IP_LIMIT) {
+                      ipLimitCount.incrementAndGet();
+                    }
+                  } catch (Exception e) {
+                    throw new RuntimeException(e);
+                  }
+                }));
+      }
+
+      startLatch.countDown();
+      for (java.util.concurrent.Future<?> f : futures) {
+        f.get(10, java.util.concurrent.TimeUnit.SECONDS);
+      }
+      pool.shutdown();
+
+      assertEquals(3, insertedCount.get(), "Exactly 3 accounts should have been inserted");
+      assertEquals(7, ipLimitCount.get(), "Remaining 7 attempts should have hit IP limit");
+    }
+  }
+
+  @Test
+  void batchWriteAndReadBackAuditEvents(@TempDir Path tempDir) {
+    Path dbFile = tempDir.resolve("audit_test.db");
+    try (SqliteAccountRepository repository = new SqliteAccountRepository(dbFile)) {
+      List<com.swiftlogin.core.audit.AuditEvent> events =
+          List.of(
+              new com.swiftlogin.core.audit.AuditEvent(
+                  1000L, com.swiftlogin.core.audit.AuditType.REGISTER, "alex", "1.1.1.1", null),
+              new com.swiftlogin.core.audit.AuditEvent(
+                  2000L,
+                  com.swiftlogin.core.audit.AuditType.LOGIN_SUCCESS,
+                  "alex",
+                  "1.1.1.1",
+                  null),
+              new com.swiftlogin.core.audit.AuditEvent(
+                  3000L,
+                  com.swiftlogin.core.audit.AuditType.PASSWORD_CHANGED,
+                  "alex",
+                  "1.1.1.1",
+                  null),
+              new com.swiftlogin.core.audit.AuditEvent(
+                  4000L, com.swiftlogin.core.audit.AuditType.REGISTER, "steve", "2.2.2.2", null));
+
+      repository.insertAuditEvents(events);
+
+      List<com.swiftlogin.core.audit.AuditEvent> alexLogs =
+          repository.findAuditLogsByName("alex", 10);
+      assertEquals(3, alexLogs.size());
+      // Newest first
+      assertEquals(3000L, alexLogs.get(0).at());
+      assertEquals(com.swiftlogin.core.audit.AuditType.PASSWORD_CHANGED, alexLogs.get(0).type());
+      assertEquals(2000L, alexLogs.get(1).at());
+      assertEquals(com.swiftlogin.core.audit.AuditType.LOGIN_SUCCESS, alexLogs.get(1).type());
+      assertEquals(1000L, alexLogs.get(2).at());
+      assertEquals(com.swiftlogin.core.audit.AuditType.REGISTER, alexLogs.get(2).type());
+
+      // Limit capping works
+      List<com.swiftlogin.core.audit.AuditEvent> cappedLogs =
+          repository.findAuditLogsByName("alex", 2);
+      assertEquals(2, cappedLogs.size());
+      assertEquals(3000L, cappedLogs.get(0).at());
+      assertEquals(2000L, cappedLogs.get(1).at());
+    }
+  }
+
+  @Test
+  void retentionPurgeDeletesOnlyOldRows(@TempDir Path tempDir) {
+    Path dbFile = tempDir.resolve("purge_test.db");
+    try (SqliteAccountRepository repository = new SqliteAccountRepository(dbFile)) {
+      List<com.swiftlogin.core.audit.AuditEvent> events =
+          List.of(
+              new com.swiftlogin.core.audit.AuditEvent(
+                  1000L,
+                  com.swiftlogin.core.audit.AuditType.LOGIN_FAILURE,
+                  "target",
+                  "1.1.1.1",
+                  null),
+              new com.swiftlogin.core.audit.AuditEvent(
+                  5000L,
+                  com.swiftlogin.core.audit.AuditType.LOGIN_FAILURE,
+                  "target",
+                  "1.1.1.1",
+                  null),
+              new com.swiftlogin.core.audit.AuditEvent(
+                  10000L,
+                  com.swiftlogin.core.audit.AuditType.LOGIN_SUCCESS,
+                  "target",
+                  "1.1.1.1",
+                  null));
+
+      repository.insertAuditEvents(events);
+
+      // Purge entries older than 6000L
+      int deleted = repository.purgeAuditLogsOlderThan(6000L);
+      assertEquals(2, deleted);
+
+      List<com.swiftlogin.core.audit.AuditEvent> remaining =
+          repository.findAuditLogsByName("target", 10);
+      assertEquals(1, remaining.size());
+      assertEquals(10000L, remaining.get(0).at());
+    }
   }
 }

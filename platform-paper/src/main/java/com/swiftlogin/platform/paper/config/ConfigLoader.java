@@ -1,18 +1,41 @@
 package com.swiftlogin.platform.paper.config;
 
+import java.nio.file.Path;
 import java.util.ArrayList;
+import java.util.Collections;
+import java.util.HashMap;
 import java.util.List;
 import java.util.Locale;
+import java.util.Map;
 import java.util.Objects;
+import java.util.Set;
 import java.util.function.Predicate;
 import java.util.regex.Pattern;
 import java.util.regex.PatternSyntaxException;
+import org.bukkit.configuration.ConfigurationSection;
 import org.bukkit.configuration.file.FileConfiguration;
 
 public final class ConfigLoader {
 
-  public static final int BUNDLED_CONFIG_VERSION = 1;
+  public static final int BUNDLED_CONFIG_VERSION = 3;
   public static final String DEFAULT_LANGUAGE = "en";
+
+  public static final Set<String> KNOWN_SIGNAL_CODES =
+      Set.of(
+          "ip-rate-1",
+          "ip-rate-2",
+          "ip-rate-3",
+          "greylist",
+          "name-pattern",
+          "name-series",
+          "name-digit-heavy",
+          "unknown-account",
+          "trusted-return",
+          "challenge-failures",
+          "attack-mode",
+          "brand-missing",
+          "brand-blocked",
+          "locale-missing");
 
   private static final int DEFAULT_LOGIN_TIMEOUT_SECONDS = 60;
   private static final int DEFAULT_REMINDER_INTERVAL_SECONDS = 10;
@@ -21,6 +44,8 @@ public final class ConfigLoader {
   private static final String DEFAULT_NAME_PATTERN = "^[A-Za-z0-9_]{3,16}$";
   private static final int DEFAULT_PASSWORD_MIN_LENGTH = 8;
   private static final int DEFAULT_PASSWORD_MAX_LENGTH = 64;
+  private static final boolean DEFAULT_PASSWORD_BLACKLIST = true;
+  private static final boolean DEFAULT_PASSWORD_REJECT_NAME_SUBSTRING = true;
 
   private static final int DEFAULT_HASHING_MEMORY_KIB = 19456;
   private static final int DEFAULT_HASHING_ITERATIONS = 2;
@@ -31,6 +56,26 @@ public final class ConfigLoader {
   private static final String DEFAULT_STORAGE_TYPE = "sqlite";
   private static final String DEFAULT_STORAGE_SQLITE_FILE = "accounts.db";
   private static final boolean DEFAULT_PRIVACY_STORE_IP = true;
+
+  private static final boolean DEFAULT_IP_TREAT_LOOPBACK_AS_UNUSABLE = true;
+  private static final boolean DEFAULT_SESSION_ENABLED = false;
+  private static final int DEFAULT_SESSION_TIMEOUT_MINUTES = 10;
+
+  private static final boolean DEFAULT_BRUTE_FORCE_ENABLED = true;
+  private static final int DEFAULT_BRUTE_FORCE_WINDOW_SECONDS = 600;
+  private static final int DEFAULT_BRUTE_FORCE_BACKOFF_MULTIPLIER = 2;
+  private static final int DEFAULT_BRUTE_FORCE_MAX_LOCK_SECONDS = 3600;
+  private static final int DEFAULT_BRUTE_FORCE_NAME_IP_MAX_FAILURES = 5;
+  private static final int DEFAULT_BRUTE_FORCE_NAME_IP_BASE_LOCK_SECONDS = 60;
+  private static final int DEFAULT_BRUTE_FORCE_IP_MAX_FAILURES = 15;
+  private static final int DEFAULT_BRUTE_FORCE_IP_BASE_LOCK_SECONDS = 120;
+  private static final int DEFAULT_BRUTE_FORCE_NAME_MAX_FAILURES = 30;
+  private static final int DEFAULT_BRUTE_FORCE_NAME_BASE_LOCK_SECONDS = 60;
+
+  private static final int DEFAULT_REGISTRATION_MAX_ACCOUNTS_PER_IP = 3;
+
+  private static final boolean DEFAULT_AUDIT_ENABLED = true;
+  private static final int DEFAULT_AUDIT_RETENTION_DAYS = 90;
 
   private ConfigLoader() {}
 
@@ -117,6 +162,12 @@ public final class ConfigLoader {
               + ") and at most 128");
     }
 
+    boolean passwordBlacklist =
+        config.getBoolean("auth.password.blacklist", DEFAULT_PASSWORD_BLACKLIST);
+    boolean passwordRejectNameSubstring =
+        config.getBoolean(
+            "auth.password.reject-name-substring", DEFAULT_PASSWORD_REJECT_NAME_SUBSTRING);
+
     List<String> rawCommands = config.getStringList("auth.extra-allowed-commands");
     List<String> extraAllowedCommands = new ArrayList<>();
     if (rawCommands != null) {
@@ -179,6 +230,245 @@ public final class ConfigLoader {
 
     boolean storeIp = config.getBoolean("privacy.store-ip", DEFAULT_PRIVACY_STORE_IP);
 
+    boolean treatLoopbackAsUnusable =
+        config.getBoolean("ip.treat-loopback-as-unusable", DEFAULT_IP_TREAT_LOOPBACK_AS_UNUSABLE);
+    List<String> rawExempt = config.getStringList("ip.exempt-addresses");
+    List<String> exemptAddresses = new ArrayList<>();
+    if (rawExempt != null) {
+      for (String addr : rawExempt) {
+        if (addr != null && !addr.isBlank()) {
+          exemptAddresses.add(addr.trim());
+        }
+      }
+    }
+
+    boolean sessionEnabled = config.getBoolean("session.enabled", DEFAULT_SESSION_ENABLED);
+    int sessionTimeoutMinutes =
+        config.getInt("session.timeout-minutes", DEFAULT_SESSION_TIMEOUT_MINUTES);
+    if (sessionTimeoutMinutes < 1 || sessionTimeoutMinutes > 1440) {
+      errors.add("session.timeout-minutes: value must be between 1 and 1440");
+    }
+
+    boolean bruteForceEnabled =
+        config.getBoolean("brute-force.enabled", DEFAULT_BRUTE_FORCE_ENABLED);
+    int windowSeconds =
+        config.getInt("brute-force.window-seconds", DEFAULT_BRUTE_FORCE_WINDOW_SECONDS);
+    if (windowSeconds < 10 || windowSeconds > 86400) {
+      errors.add("brute-force.window-seconds: value must be between 10 and 86400 seconds");
+    }
+
+    int backoffMultiplier =
+        config.getInt("brute-force.backoff-multiplier", DEFAULT_BRUTE_FORCE_BACKOFF_MULTIPLIER);
+    if (backoffMultiplier < 1 || backoffMultiplier > 10) {
+      errors.add("brute-force.backoff-multiplier: value must be between 1 and 10");
+    }
+
+    int maxLockSeconds =
+        config.getInt("brute-force.max-lock-seconds", DEFAULT_BRUTE_FORCE_MAX_LOCK_SECONDS);
+    if (maxLockSeconds < 10 || maxLockSeconds > 86400) {
+      errors.add("brute-force.max-lock-seconds: value must be between 10 and 86400 seconds");
+    }
+
+    int nameIpMaxFailures =
+        config.getInt("brute-force.name-ip.max-failures", DEFAULT_BRUTE_FORCE_NAME_IP_MAX_FAILURES);
+    if (nameIpMaxFailures < 1 || nameIpMaxFailures > 100) {
+      errors.add("brute-force.name-ip.max-failures: value must be between 1 and 100");
+    }
+
+    int nameIpBaseLockSeconds =
+        config.getInt(
+            "brute-force.name-ip.base-lock-seconds", DEFAULT_BRUTE_FORCE_NAME_IP_BASE_LOCK_SECONDS);
+    if (nameIpBaseLockSeconds < 1 || nameIpBaseLockSeconds > 86400) {
+      errors.add(
+          "brute-force.name-ip.base-lock-seconds: value must be between 1 and 86400 seconds");
+    }
+
+    int ipMaxFailures =
+        config.getInt("brute-force.ip.max-failures", DEFAULT_BRUTE_FORCE_IP_MAX_FAILURES);
+    if (ipMaxFailures < 1 || ipMaxFailures > 500) {
+      errors.add("brute-force.ip.max-failures: value must be between 1 and 500");
+    }
+
+    int ipBaseLockSeconds =
+        config.getInt("brute-force.ip.base-lock-seconds", DEFAULT_BRUTE_FORCE_IP_BASE_LOCK_SECONDS);
+    if (ipBaseLockSeconds < 1 || ipBaseLockSeconds > 86400) {
+      errors.add("brute-force.ip.base-lock-seconds: value must be between 1 and 86400 seconds");
+    }
+
+    int nameMaxFailures =
+        config.getInt("brute-force.name.max-failures", DEFAULT_BRUTE_FORCE_NAME_MAX_FAILURES);
+    if (nameMaxFailures < 1 || nameMaxFailures > 500) {
+      errors.add("brute-force.name.max-failures: value must be between 1 and 500");
+    }
+
+    int nameBaseLockSeconds =
+        config.getInt(
+            "brute-force.name.base-lock-seconds", DEFAULT_BRUTE_FORCE_NAME_BASE_LOCK_SECONDS);
+    if (nameBaseLockSeconds < 1 || nameBaseLockSeconds > 86400) {
+      errors.add("brute-force.name.base-lock-seconds: value must be between 1 and 86400 seconds");
+    }
+
+    int maxAccountsPerIp =
+        config.getInt("registration.max-accounts-per-ip", DEFAULT_REGISTRATION_MAX_ACCOUNTS_PER_IP);
+    if (maxAccountsPerIp < 0 || maxAccountsPerIp > 50) {
+      errors.add("registration.max-accounts-per-ip: value must be between 0 and 50");
+    }
+    if (maxAccountsPerIp > 0 && !storeIp) {
+      errors.add(
+          "registration.max-accounts-per-ip cannot be greater than 0 when privacy.store-ip is false");
+    }
+
+    boolean auditEnabled = config.getBoolean("audit.enabled", DEFAULT_AUDIT_ENABLED);
+    int auditRetentionDays = config.getInt("audit.retention-days", DEFAULT_AUDIT_RETENTION_DAYS);
+    if (auditRetentionDays < 1 || auditRetentionDays > 3650) {
+      errors.add("audit.retention-days: value must be between 1 and 3650 days");
+    }
+
+    // Anti-bot configuration parsing
+    boolean antiBotEnabled = config.getBoolean("anti-bot.enabled", true);
+
+    String antiBotModeRaw = config.getString("anti-bot.mode", "enforce");
+    String antiBotMode = "enforce";
+    if (antiBotModeRaw != null && !antiBotModeRaw.isBlank()) {
+      String modeLower = antiBotModeRaw.trim().toLowerCase(Locale.ROOT);
+      if ("observe".equals(modeLower) || "enforce".equals(modeLower)) {
+        antiBotMode = modeLower;
+      } else {
+        errors.add("anti-bot.mode: value must be 'observe' or 'enforce'");
+      }
+    }
+
+    String antiBotPresetRaw = config.getString("anti-bot.preset", "strict");
+    String antiBotPreset = "strict";
+    if (antiBotPresetRaw != null && !antiBotPresetRaw.isBlank()) {
+      String presetLower = antiBotPresetRaw.trim().toLowerCase(Locale.ROOT);
+      if ("light".equals(presetLower)
+          || "strict".equals(presetLower)
+          || "paranoid".equals(presetLower)) {
+        antiBotPreset = presetLower;
+      } else {
+        errors.add("anti-bot.preset: value must be 'light', 'strict', or 'paranoid'");
+      }
+    }
+
+    int challengeThreshold = config.getInt("anti-bot.challenge-threshold", 0);
+    if (challengeThreshold < 0) {
+      errors.add("anti-bot.challenge-threshold: value must be non-negative");
+    }
+
+    int denyThreshold = config.getInt("anti-bot.deny-threshold", 0);
+    if (denyThreshold < 0) {
+      errors.add("anti-bot.deny-threshold: value must be non-negative");
+    }
+
+    List<String> allowlistNames = config.getStringList("anti-bot.allowlist-names");
+    if (allowlistNames == null) {
+      allowlistNames = Collections.emptyList();
+    }
+
+    String allowlistFile =
+        validateRelativePath(
+            "anti-bot.lists.allowlist-file",
+            config.getString("anti-bot.lists.allowlist-file", "anti-bot/allowlist.txt"),
+            "anti-bot/allowlist.txt",
+            errors);
+
+    String greylistFile =
+        validateRelativePath(
+            "anti-bot.lists.greylist-file",
+            config.getString("anti-bot.lists.greylist-file", "anti-bot/greylist.txt"),
+            "anti-bot/greylist.txt",
+            errors);
+
+    String blocklistFile =
+        validateRelativePath(
+            "anti-bot.lists.blocklist-file",
+            config.getString("anti-bot.lists.blocklist-file", "anti-bot/blocklist.txt"),
+            "anti-bot/blocklist.txt",
+            errors);
+
+    int joinRateWindowSeconds = config.getInt("anti-bot.join-rate.window-seconds", 60);
+    if (joinRateWindowSeconds < 10 || joinRateWindowSeconds > 600) {
+      errors.add("anti-bot.join-rate.window-seconds: value must be between 10 and 600 seconds");
+    }
+
+    List<String> rawSuspiciousPatterns = config.getStringList("anti-bot.names.suspicious-patterns");
+    if (rawSuspiciousPatterns == null) {
+      rawSuspiciousPatterns = Collections.emptyList();
+    }
+    List<Pattern> compiledSuspiciousPatterns = new ArrayList<>();
+    for (String patStr : rawSuspiciousPatterns) {
+      if (patStr != null && !patStr.isBlank()) {
+        try {
+          compiledSuspiciousPatterns.add(Pattern.compile(patStr));
+        } catch (PatternSyntaxException e) {
+          errors.add(
+              "anti-bot.names.suspicious-patterns: invalid regular expression '" + patStr + "'");
+        }
+      }
+    }
+
+    boolean seriesDetection = config.getBoolean("anti-bot.names.series-detection", true);
+    int seriesWindowSeconds = config.getInt("anti-bot.names.series-window-seconds", 600);
+    if (seriesWindowSeconds < 10 || seriesWindowSeconds > 3600) {
+      errors.add("anti-bot.names.series-window-seconds: value must be between 10 and 3600 seconds");
+    }
+
+    int brandCheckDelaySeconds = config.getInt("anti-bot.client.brand-check-delay-seconds", 3);
+    if (brandCheckDelaySeconds < 1 || brandCheckDelaySeconds > 30) {
+      errors.add(
+          "anti-bot.client.brand-check-delay-seconds: value must be between 1 and 30 seconds");
+    }
+
+    List<String> blockedBrands = config.getStringList("anti-bot.client.blocked-brands");
+    if (blockedBrands == null) {
+      blockedBrands = Collections.emptyList();
+    }
+
+    int codeLength = config.getInt("anti-bot.challenge.code-length", 5);
+    if (codeLength < 4 || codeLength > 8) {
+      errors.add("anti-bot.challenge.code-length: value must be between 4 and 8");
+    }
+
+    int ttlSeconds = config.getInt("anti-bot.challenge.ttl-seconds", 30);
+    if (ttlSeconds < 10 || ttlSeconds > 120) {
+      errors.add("anti-bot.challenge.ttl-seconds: value must be between 10 and 120 seconds");
+    }
+
+    int maxAttempts = config.getInt("anti-bot.challenge.max-attempts", 3);
+    if (maxAttempts < 1 || maxAttempts > 10) {
+      errors.add("anti-bot.challenge.max-attempts: value must be between 1 and 10");
+    }
+
+    boolean attackModeEnabled = config.getBoolean("anti-bot.attack-mode.enabled", true);
+    int triggerJoinsPer10s = config.getInt("anti-bot.attack-mode.trigger-joins-per-10s", 0);
+    if (triggerJoinsPer10s < 0) {
+      errors.add("anti-bot.attack-mode.trigger-joins-per-10s: value must be non-negative");
+    }
+
+    int cooldownSeconds = config.getInt("anti-bot.attack-mode.cooldown-seconds", 120);
+    if (cooldownSeconds < 30 || cooldownSeconds > 3600) {
+      errors.add(
+          "anti-bot.attack-mode.cooldown-seconds: value must be between 30 and 3600 seconds");
+    }
+
+    Map<String, Integer> weightsMap = new HashMap<>();
+    ConfigurationSection weightsSection = config.getConfigurationSection("anti-bot.weights");
+    if (weightsSection != null) {
+      for (String weightKey : weightsSection.getKeys(false)) {
+        if (!KNOWN_SIGNAL_CODES.contains(weightKey)) {
+          errors.add("anti-bot.weights." + weightKey + ": unknown signal code '" + weightKey + "'");
+        } else {
+          int points = weightsSection.getInt(weightKey);
+          if (points < -100 || points > 200) {
+            errors.add("anti-bot.weights." + weightKey + ": points must be between -100 and 200");
+          } else {
+            weightsMap.put(weightKey, points);
+          }
+        }
+      }
+    }
+
     if (!errors.isEmpty()) {
       return new ConfigLoadResult.Failure(errors, warnings);
     }
@@ -193,7 +483,8 @@ public final class ConfigLoader {
             compiledNamePattern != null
                 ? compiledNamePattern
                 : Pattern.compile(DEFAULT_NAME_PATTERN),
-            new SwiftLoginConfig.PasswordConfig(minLength, maxLength),
+            new SwiftLoginConfig.PasswordConfig(
+                minLength, maxLength, passwordBlacklist, passwordRejectNameSubstring),
             extraAllowedCommands);
 
     SwiftLoginConfig.HashingConfig hashingConfig =
@@ -206,10 +497,87 @@ public final class ConfigLoader {
 
     SwiftLoginConfig.PrivacyConfig privacyConfig = new SwiftLoginConfig.PrivacyConfig(storeIp);
 
+    SwiftLoginConfig.IpConfig ipConfig =
+        new SwiftLoginConfig.IpConfig(treatLoopbackAsUnusable, exemptAddresses);
+
+    SwiftLoginConfig.SessionConfig sessionConfig =
+        new SwiftLoginConfig.SessionConfig(sessionEnabled, sessionTimeoutMinutes);
+
+    SwiftLoginConfig.BruteForceConfig bruteForceConfig =
+        new SwiftLoginConfig.BruteForceConfig(
+            bruteForceEnabled,
+            windowSeconds,
+            backoffMultiplier,
+            maxLockSeconds,
+            new SwiftLoginConfig.ThrottleScopeConfig(nameIpMaxFailures, nameIpBaseLockSeconds),
+            new SwiftLoginConfig.ThrottleScopeConfig(ipMaxFailures, ipBaseLockSeconds),
+            new SwiftLoginConfig.ThrottleScopeConfig(nameMaxFailures, nameBaseLockSeconds));
+
+    SwiftLoginConfig.RegistrationConfig registrationConfig =
+        new SwiftLoginConfig.RegistrationConfig(maxAccountsPerIp);
+
+    SwiftLoginConfig.AuditConfig auditConfig =
+        new SwiftLoginConfig.AuditConfig(auditEnabled, auditRetentionDays);
+
+    SwiftLoginConfig.AntiBotConfig antiBotConfig =
+        new SwiftLoginConfig.AntiBotConfig(
+            antiBotEnabled,
+            antiBotMode,
+            antiBotPreset,
+            challengeThreshold,
+            denyThreshold,
+            allowlistNames,
+            new SwiftLoginConfig.ListsConfig(allowlistFile, greylistFile, blocklistFile),
+            new SwiftLoginConfig.JoinRateConfig(joinRateWindowSeconds),
+            new SwiftLoginConfig.NamesConfig(
+                rawSuspiciousPatterns,
+                compiledSuspiciousPatterns,
+                seriesDetection,
+                seriesWindowSeconds),
+            new SwiftLoginConfig.ClientConfig(brandCheckDelaySeconds, blockedBrands),
+            new SwiftLoginConfig.ChallengeConfig(codeLength, ttlSeconds, maxAttempts),
+            new SwiftLoginConfig.AttackModeConfig(
+                attackModeEnabled, triggerJoinsPer10s, cooldownSeconds),
+            weightsMap);
+
     SwiftLoginConfig resultConfig =
         new SwiftLoginConfig(
-            configVersion, language, authConfig, hashingConfig, storageConfig, privacyConfig);
+            configVersion,
+            language,
+            authConfig,
+            hashingConfig,
+            storageConfig,
+            privacyConfig,
+            ipConfig,
+            sessionConfig,
+            bruteForceConfig,
+            registrationConfig,
+            auditConfig,
+            antiBotConfig);
 
     return new ConfigLoadResult.Success(resultConfig, warnings);
+  }
+
+  private static String validateRelativePath(
+      String key, String val, String defaultVal, List<String> errors) {
+    if (val == null || val.isBlank()) {
+      errors.add(key + ": path cannot be blank");
+      return defaultVal;
+    }
+    if (val.contains("..")) {
+      errors.add(key + ": path must not contain '..'");
+      return defaultVal;
+    }
+    try {
+      Path p = Path.of(val);
+      if (p.isAbsolute()) {
+        errors.add(key + ": path must be a relative path inside plugin folder");
+        return defaultVal;
+      }
+    } catch (Exception e) {
+      errors.add(key + ": invalid path format");
+      return defaultVal;
+    }
+    return val;
   }
 }

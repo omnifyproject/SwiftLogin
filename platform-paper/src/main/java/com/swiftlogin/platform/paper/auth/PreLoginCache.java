@@ -18,11 +18,23 @@ public final class PreLoginCache {
   private final ConcurrentHashMap<UUID, PreLoginSession> cache = new ConcurrentHashMap<>();
   private final Clock clock;
 
-  public record PreLoginSession(UUID uuid, String name, boolean registered, Instant expiresAt) {
+  public record PreLoginSession(
+      UUID uuid,
+      String name,
+      boolean registered,
+      Optional<String> lastIp,
+      boolean challengeRequired,
+      Instant expiresAt) {
+
     public PreLoginSession {
       Objects.requireNonNull(uuid, "uuid cannot be null");
       Objects.requireNonNull(name, "name cannot be null");
+      Objects.requireNonNull(lastIp, "lastIp cannot be null");
       Objects.requireNonNull(expiresAt, "expiresAt cannot be null");
+    }
+
+    public PreLoginSession(UUID uuid, String name, boolean registered, Instant expiresAt) {
+      this(uuid, name, registered, Optional.empty(), false, expiresAt);
     }
   }
 
@@ -38,11 +50,31 @@ public final class PreLoginCache {
    * @param registered whether an account exists in the repository
    */
   public void put(UUID uuid, String name, boolean registered) {
+    put(uuid, name, registered, Optional.empty(), false);
+  }
+
+  /**
+   * Stores an account registration check result and anti-bot challenge requirement.
+   *
+   * @param uuid connection UUID
+   * @param name player username
+   * @param registered whether an account exists in the repository
+   * @param lastIp stored last IP if registered
+   * @param challengeRequired whether a captcha challenge must be presented
+   */
+  public void put(
+      UUID uuid,
+      String name,
+      boolean registered,
+      Optional<String> lastIp,
+      boolean challengeRequired) {
     Objects.requireNonNull(uuid, "uuid cannot be null");
     Objects.requireNonNull(name, "name cannot be null");
+    Objects.requireNonNull(lastIp, "lastIp cannot be null");
     cleanUp();
     Instant expiresAt = clock.instant().plusSeconds(TTL_SECONDS);
-    cache.put(uuid, new PreLoginSession(uuid, name, registered, expiresAt));
+    cache.put(
+        uuid, new PreLoginSession(uuid, name, registered, lastIp, challengeRequired, expiresAt));
   }
 
   /**

@@ -14,13 +14,34 @@ class AdminTabCompleterTest {
   @Test
   void completesSubcommandsSortedAndPrefixMatched() {
     List<String> all = AdminTabCompleter.complete(new String[] {""}, ALL_ONLINE, UNAUTHENTICATED);
-    assertEquals(List.of("changepassword", "forcelogin", "info", "reload", "unregister"), all);
+    assertEquals(
+        List.of(
+            "antibot",
+            "audit",
+            "changepassword",
+            "forcelogin",
+            "info",
+            "reload",
+            "unlock",
+            "unlock-ip",
+            "unregister"),
+        all);
+
+    List<String> au = AdminTabCompleter.complete(new String[] {"au"}, ALL_ONLINE, UNAUTHENTICATED);
+    assertEquals(List.of("audit"), au);
 
     List<String> re = AdminTabCompleter.complete(new String[] {"re"}, ALL_ONLINE, UNAUTHENTICATED);
     assertEquals(List.of("reload"), re);
 
     List<String> c = AdminTabCompleter.complete(new String[] {"c"}, ALL_ONLINE, UNAUTHENTICATED);
     assertEquals(List.of("changepassword"), c);
+
+    List<String> un = AdminTabCompleter.complete(new String[] {"un"}, ALL_ONLINE, UNAUTHENTICATED);
+    assertEquals(List.of("unlock", "unlock-ip", "unregister"), un);
+
+    List<String> unl =
+        AdminTabCompleter.complete(new String[] {"unlock-"}, ALL_ONLINE, UNAUTHENTICATED);
+    assertEquals(List.of("unlock-ip"), unl);
 
     List<String> f = AdminTabCompleter.complete(new String[] {"for"}, ALL_ONLINE, UNAUTHENTICATED);
     assertEquals(List.of("forcelogin"), f);
@@ -60,6 +81,22 @@ class AdminTabCompleterTest {
         AdminTabCompleter.complete(
             new String[] {"changepassword", "s"}, ALL_ONLINE, UNAUTHENTICATED);
     assertEquals(List.of("stephanie", "Steve"), changePassword);
+
+    List<String> unlock =
+        AdminTabCompleter.complete(new String[] {"unlock", "s"}, ALL_ONLINE, UNAUTHENTICATED);
+    assertEquals(List.of("stephanie", "Steve"), unlock);
+
+    List<String> audit =
+        AdminTabCompleter.complete(new String[] {"audit", "s"}, ALL_ONLINE, UNAUTHENTICATED);
+    assertEquals(List.of("stephanie", "Steve"), audit);
+
+    List<String> unlockIp =
+        AdminTabCompleter.complete(new String[] {"unlock-ip", ""}, ALL_ONLINE, UNAUTHENTICATED);
+    assertTrue(unlockIp.isEmpty());
+
+    List<String> unlockIpTyped =
+        AdminTabCompleter.complete(new String[] {"unlock-ip", "192"}, ALL_ONLINE, UNAUTHENTICATED);
+    assertTrue(unlockIpTyped.isEmpty());
   }
 
   @Test
@@ -106,6 +143,11 @@ class AdminTabCompleterTest {
         AdminTabCompleter.complete(
             new String[] {"info", "Steve", "extra"}, ALL_ONLINE, UNAUTHENTICATED);
     assertTrue(extraArg.isEmpty());
+
+    List<String> auditCountArg =
+        AdminTabCompleter.complete(
+            new String[] {"audit", "Steve", ""}, ALL_ONLINE, UNAUTHENTICATED);
+    assertTrue(auditCountArg.isEmpty());
   }
 
   @Test
@@ -133,5 +175,36 @@ class AdminTabCompleterTest {
         AdminTabCompleter.complete(
                 true, new String[] {"unknownsub", ""}, ALL_ONLINE, UNAUTHENTICATED)
             .isEmpty());
+  }
+
+  @Test
+  void completesAntiBotSubcommandsAndArguments() {
+    List<String> sub =
+        AdminTabCompleter.complete(new String[] {"antibot", ""}, ALL_ONLINE, UNAUTHENTICATED);
+    assertEquals(List.of("lockdown", "score", "status"), sub);
+
+    List<String> lock =
+        AdminTabCompleter.complete(new String[] {"antibot", "l"}, ALL_ONLINE, UNAUTHENTICATED);
+    assertEquals(List.of("lockdown"), lock);
+
+    List<String> lockdownArgs =
+        AdminTabCompleter.complete(
+            new String[] {"antibot", "lockdown", ""}, ALL_ONLINE, UNAUTHENTICATED);
+    assertEquals(List.of("off", "on"), lockdownArgs);
+
+    List<String> lockdownOn =
+        AdminTabCompleter.complete(
+            new String[] {"antibot", "lockdown", "o"}, ALL_ONLINE, UNAUTHENTICATED);
+    assertEquals(List.of("off", "on"), lockdownOn);
+
+    List<String> scoreArgs =
+        AdminTabCompleter.complete(
+            new String[] {"antibot", "score", "s"}, ALL_ONLINE, UNAUTHENTICATED);
+    assertEquals(List.of("stephanie", "Steve"), scoreArgs);
+
+    List<String> statusExtra =
+        AdminTabCompleter.complete(
+            new String[] {"antibot", "status", ""}, ALL_ONLINE, UNAUTHENTICATED);
+    assertTrue(statusExtra.isEmpty());
   }
 }

@@ -1,8 +1,12 @@
 package com.swiftlogin.platform.paper.command;
 
+import com.swiftlogin.core.account.NameNormalizer;
+import com.swiftlogin.core.audit.AuditType;
 import com.swiftlogin.core.auth.AuthStateRegistry;
+import com.swiftlogin.core.net.IpPolicy;
 import com.swiftlogin.platform.paper.auth.PlayerAuthCoordinator;
 import com.swiftlogin.platform.paper.message.MessageService;
+import java.net.InetSocketAddress;
 import java.util.Collections;
 import java.util.List;
 import java.util.Objects;
@@ -41,9 +45,20 @@ public final class LogoutCommand implements CommandExecutor, TabCompleter {
       return true;
     }
 
+    coordinator.invalidateSession(player.getName());
+    coordinator.recordAudit(
+        AuditType.LOGOUT, NameNormalizer.toKey(player.getName()), getPlayerIp(player), null);
     coordinator.setUnauthenticatedRegistered(player);
     messageService.send(player, "auth.logout-success");
     return true;
+  }
+
+  private String getPlayerIp(Player player) {
+    InetSocketAddress addr = player.getAddress();
+    if (addr != null && addr.getAddress() != null) {
+      return IpPolicy.exact(addr.getAddress());
+    }
+    return "127.0.0.1";
   }
 
   @Override

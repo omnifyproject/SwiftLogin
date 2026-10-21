@@ -14,7 +14,16 @@ import java.util.Objects;
 public final class AdminTabCompleter {
 
   private static final List<String> SUBCOMMANDS =
-      List.of("changepassword", "forcelogin", "info", "reload", "unregister");
+      List.of(
+          "antibot",
+          "audit",
+          "changepassword",
+          "forcelogin",
+          "info",
+          "reload",
+          "unlock",
+          "unlock-ip",
+          "unregister");
 
   private AdminTabCompleter() {}
 
@@ -63,10 +72,31 @@ public final class AdminTabCompleter {
       String namePrefix = (args[1] == null ? "" : args[1]).toLowerCase(Locale.ROOT);
 
       return switch (sub) {
-        case "info", "unregister", "changepassword" -> matchNames(onlineNames, namePrefix);
+        case "info", "unregister", "changepassword", "unlock", "audit" ->
+            matchNames(onlineNames, namePrefix);
         case "forcelogin" -> matchNames(unauthenticatedNames, namePrefix);
+        case "antibot" ->
+            List.of("lockdown", "score", "status").stream()
+                .filter(s -> s.startsWith(namePrefix))
+                .sorted()
+                .toList();
         default -> Collections.emptyList();
       };
+    }
+
+    if (args.length == 3) {
+      String sub = (args[0] == null ? "" : args[0]).toLowerCase(Locale.ROOT);
+      String second = (args[1] == null ? "" : args[1]).toLowerCase(Locale.ROOT);
+      String third = (args[2] == null ? "" : args[2]).toLowerCase(Locale.ROOT);
+      if ("antibot".equals(sub)) {
+        if ("score".equals(second)) {
+          return matchNames(onlineNames, third);
+        }
+        if ("lockdown".equals(second)) {
+          return List.of("off", "on").stream().filter(s -> s.startsWith(third)).sorted().toList();
+        }
+      }
+      return Collections.emptyList();
     }
 
     return Collections.emptyList();

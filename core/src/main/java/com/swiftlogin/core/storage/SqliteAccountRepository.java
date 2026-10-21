@@ -2,6 +2,8 @@ package com.swiftlogin.core.storage;
 
 import com.swiftlogin.core.account.Account;
 import com.swiftlogin.core.account.NewAccount;
+import com.swiftlogin.core.audit.AuditEvent;
+import com.swiftlogin.core.audit.AuditType;
 import java.io.IOException;
 import java.nio.file.Files;
 import java.nio.file.Path;
@@ -12,13 +14,16 @@ import java.sql.ResultSet;
 import java.sql.SQLException;
 import java.sql.Statement;
 import java.sql.Types;
+import java.util.ArrayList;
+import java.util.Collections;
+import java.util.List;
 import java.util.Objects;
 import java.util.Optional;
 
 /** SQLite implementation of {@link AccountRepository}. */
 public final class SqliteAccountRepository implements AccountRepository {
 
-  public static final int CURRENT_SCHEMA_VERSION = 1;
+  public static final int CURRENT_SCHEMA_VERSION = 3;
 
   private final Connection connection;
 
@@ -85,6 +90,12 @@ public final class SqliteAccountRepository implements AccountRepository {
     if (currentVersion < 1) {
       applyMigration1();
     }
+    if (currentVersion < 2) {
+      applyMigration2();
+    }
+    if (currentVersion < 3) {
+      applyMigration3();
+    }
   }
 
   private int getSchemaVersion() throws SQLException {
@@ -114,6 +125,53 @@ public final class SqliteAccountRepository implements AccountRepository {
             """);
         stmt.execute("CREATE INDEX IF NOT EXISTS idx_accounts_last_ip ON accounts(last_ip);");
         stmt.execute("PRAGMA user_version = 1;");
+      }
+      connection.commit();
+    } catch (SQLException e) {
+      connection.rollback();
+      throw e;
+    } finally {
+      connection.setAutoCommit(originalAutoCommit);
+    }
+  }
+
+  private void applyMigration2() throws SQLException {
+    boolean originalAutoCommit = connection.getAutoCommit();
+    connection.setAutoCommit(false);
+    try {
+      try (Statement stmt = connection.createStatement()) {
+        stmt.execute(
+            "CREATE INDEX IF NOT EXISTS idx_accounts_registered_ip ON accounts(registered_ip);");
+        stmt.execute("PRAGMA user_version = 2;");
+      }
+      connection.commit();
+    } catch (SQLException e) {
+      connection.rollback();
+      throw e;
+    } finally {
+      connection.setAutoCommit(originalAutoCommit);
+    }
+  }
+
+  private void applyMigration3() throws SQLException {
+    boolean originalAutoCommit = connection.getAutoCommit();
+    connection.setAutoCommit(false);
+    try {
+      try (Statement stmt = connection.createStatement()) {
+        stmt.execute(
+            """
+            CREATE TABLE IF NOT EXISTS audit_log (
+              id         INTEGER PRIMARY KEY AUTOINCREMENT,
+              at         INTEGER NOT NULL,
+              event      TEXT    NOT NULL,
+              name_lower TEXT,
+              ip         TEXT,
+              detail     TEXT
+            );
+            """);
+        stmt.execute("CREATE INDEX IF NOT EXISTS idx_audit_name_at ON audit_log(name_lower, at);");
+        stmt.execute("CREATE INDEX IF NOT EXISTS idx_audit_at ON audit_log(at);");
+        stmt.execute("PRAGMA user_version = 3;");
       }
       connection.commit();
     } catch (SQLException e) {
@@ -183,6 +241,52 @@ public final class SqliteAccountRepository implements AccountRepository {
   }
 
   @Override
+  public synchronized InsertOutcome insertLimited(NewAccount account, int maxPerIp) {
+    Objects.requireNonNull(account, "account cannot be null");
+    if (maxPerIp <= 0 || account.registeredIp() == null) {
+      return insert(account) ? InsertOutcome.INSERTED : InsertOutcome.NAME_EXISTS;
+    }
+
+    String sql =
+        """
+        INSERT INTO accounts (name_lower, real_name, password_hash, registered_at, registered_ip)
+        SELECT ?, ?, ?, ?, ?
+        WHERE NOT EXISTS (SELECT 1 FROM accounts WHERE name_lower = ?)
+          AND (SELECT COUNT(*) FROM accounts WHERE registered_ip = ?) < ?;
+        """;
+    try (PreparedStatement stmt = connection.prepareStatement(sql)) {
+      stmt.setString(1, account.nameLower());
+      stmt.setString(2, account.realName());
+      stmt.setString(3, account.passwordHash());
+      stmt.setLong(4, account.registeredAt());
+      stmt.setString(5, account.registeredIp());
+      stmt.setString(6, account.nameLower());
+      stmt.setString(7, account.registeredIp());
+      stmt.setInt(8, maxPerIp);
+      int rows = stmt.executeUpdate();
+      if (rows > 0) {
+        return InsertOutcome.INSERTED;
+      }
+    } catch (SQLException e) {
+      throw new StorageException("Failed to insert limited account for " + account.nameLower(), e);
+    }
+
+    String checkNameSql = "SELECT 1 FROM accounts WHERE name_lower = ?;";
+    try (PreparedStatement stmt = connection.prepareStatement(checkNameSql)) {
+      stmt.setString(1, account.nameLower());
+      try (ResultSet rs = stmt.executeQuery()) {
+        if (rs.next()) {
+          return InsertOutcome.NAME_EXISTS;
+        }
+      }
+    } catch (SQLException e) {
+      throw new StorageException("Failed to check existing name for " + account.nameLower(), e);
+    }
+
+    return InsertOutcome.IP_LIMIT;
+  }
+
+  @Override
   public boolean updatePasswordHash(String nameLower, String phcHash) {
     Objects.requireNonNull(nameLower, "nameLower cannot be null");
     Objects.requireNonNull(phcHash, "phcHash cannot be null");
@@ -223,6 +327,92 @@ public final class SqliteAccountRepository implements AccountRepository {
       return stmt.executeUpdate() > 0;
     } catch (SQLException e) {
       throw new StorageException("Failed to delete account for " + nameLower, e);
+    }
+  }
+
+  @Override
+  public void insertAuditEvents(List<AuditEvent> events) {
+    if (events == null || events.isEmpty()) {
+      return;
+    }
+    String sql =
+        "INSERT INTO audit_log (at, event, name_lower, ip, detail) VALUES (?, ?, ?, ?, ?);";
+    boolean originalAutoCommit = true;
+    try {
+      originalAutoCommit = connection.getAutoCommit();
+      connection.setAutoCommit(false);
+      try (PreparedStatement stmt = connection.prepareStatement(sql)) {
+        for (AuditEvent event : events) {
+          stmt.setLong(1, event.at());
+          stmt.setString(2, event.type().name());
+          stmt.setString(3, event.nameLower());
+          stmt.setString(4, event.ip());
+          stmt.setString(5, event.detail());
+          stmt.addBatch();
+        }
+        stmt.executeBatch();
+      }
+      connection.commit();
+    } catch (SQLException e) {
+      try {
+        connection.rollback();
+      } catch (SQLException ignored) {
+      }
+      throw new StorageException("Failed to insert batch of " + events.size() + " audit events", e);
+    } finally {
+      try {
+        connection.setAutoCommit(originalAutoCommit);
+      } catch (SQLException ignored) {
+      }
+    }
+  }
+
+  @Override
+  public List<AuditEvent> findAuditLogsByName(String nameLower, int limit) {
+    Objects.requireNonNull(nameLower, "nameLower cannot be null");
+    int effectiveLimit = Math.max(1, Math.min(limit, 20));
+    String sql =
+        """
+        SELECT at, event, name_lower, ip, detail
+        FROM audit_log
+        WHERE name_lower = ?
+        ORDER BY at DESC, id DESC
+        LIMIT ?;
+        """;
+    List<AuditEvent> list = new ArrayList<>();
+    try (PreparedStatement stmt = connection.prepareStatement(sql)) {
+      stmt.setString(1, nameLower);
+      stmt.setInt(2, effectiveLimit);
+      try (ResultSet rs = stmt.executeQuery()) {
+        while (rs.next()) {
+          long at = rs.getLong("at");
+          String eventStr = rs.getString("event");
+          AuditType type;
+          try {
+            type = AuditType.valueOf(eventStr);
+          } catch (IllegalArgumentException e) {
+            type = AuditType.LOGIN_FAILURE;
+          }
+          String name = rs.getString("name_lower");
+          String ip = rs.getString("ip");
+          String detail = rs.getString("detail");
+          list.add(new AuditEvent(at, type, name, ip, detail));
+        }
+      }
+      return Collections.unmodifiableList(list);
+    } catch (SQLException e) {
+      throw new StorageException("Failed to query audit log for name: " + nameLower, e);
+    }
+  }
+
+  @Override
+  public int purgeAuditLogsOlderThan(long epochMillis) {
+    String sql = "DELETE FROM audit_log WHERE at < ?;";
+    try (PreparedStatement stmt = connection.prepareStatement(sql)) {
+      stmt.setLong(1, epochMillis);
+      return stmt.executeUpdate();
+    } catch (SQLException e) {
+      throw new StorageException("Failed to purge audit log entries older than " + epochMillis, e);
     }
   }
 

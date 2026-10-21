@@ -144,3 +144,159 @@ This document provides a manual test checklist for verifying SwiftLogin with rea
 - [ ] **13.1 Third-Party Plugin Query**
   - *Steps*: Call `SwiftLoginProvider.get().isAuthenticated(player)` or `Bukkit.getServicesManager().load(SwiftLoginApi.class).isAuthenticated(player)` from another plugin before and after `/login`.
   - *Expected*: Returns `false` before authentication and `true` immediately after. `PlayerAuthenticatedEvent` is caught by registered listeners with the expected `AuthMethod`.
+
+---
+
+# Stage 2: Account Security Verification
+
+### 14. IP Policy and Auto-Login Sessions (Task 2.1)
+- [ ] **14.1 Reconnect Inside Session Window (LAN Address)**
+  - *Setup*: Enable sessions in `config.yml` (`session.enabled: true`, `session.timeout-minutes: 5`) and reload with `/swiftlogin reload`. Note: Test connections MUST be made via the server machine's LAN address (e.g. `192.168.x.x`), because loopback (`127.0.0.1` / `localhost`) is treated as unusable by default and will not create sessions.
+  - *Steps*: Connect via LAN address as registered player `Steve`, log in with `/login <password>`, then disconnect. Reconnect within 5 minutes.
+  - *Expected*: No login prompt is shown. `session.restored` message ("Welcome back! Session restored automatically.") is displayed. Player is authenticated immediately with `AuthMethod.SESSION`.
+- [ ] **14.2 Reconnect After Session Window Expired**
+  - *Steps*: Disconnect and wait longer than 5 minutes (or advance clock). Reconnect.
+  - *Expected*: Session has expired. Standard `/login <password>` prompt appears; restrictions are enforced.
+- [ ] **14.3 Logout Invalidation**
+  - *Steps*: While authenticated, execute `/logout`, then disconnect and reconnect immediately.
+  - *Expected*: Session was invalidated by `/logout`. Player receives login prompt and is not auto-logged in.
+- [ ] **14.4 Password Change Invalidation**
+  - *Steps*: Authenticated player runs `/changepassword <old> <new>`. Disconnect and reconnect immediately.
+  - *Expected*: Session was invalidated by password change. Player receives login prompt.
+- [ ] **14.5 Loopback Address Unusable (Localhost)**
+  - *Setup*: With `ip.treat-loopback-as-unusable: true` (default), connect client to `127.0.0.1` or `localhost`.
+  - *Steps*: Log in as `Steve`, disconnect, and reconnect immediately.
+  - *Expected*: Auto-login session is NOT restored because loopback produces an unusable IP key. Player receives normal `/login` prompt.
+
+---
+
+### 15. Brute-Force Throttle & Lockouts (Task 2.2)
+- [ ] **15.1 Wrong Passwords Lockout & Timer Display**
+  - *Setup*: Ensure `brute-force.enabled: true`, `name-ip.max-failures: 5`, `base-lock-seconds: 60`. Connect client via LAN address (e.g. `192.168.x.x`).
+  - *Steps*: Attempt `/login wrongpassword` 5 times in succession.
+  - *Expected*: After 5 failed attempts, client is kicked (Stage 1 connection limit). Upon reconnecting and typing `/login wrongpassword` (or `/changepassword`), the response is `auth.locked` ("Too many failed login attempts. Try again in {time}."). No database access or argon2id hashing occurs on locked attempts (no server CPU spikes). After the lock expires (e.g. 60s), login is allowed again.
+- [ ] **15.2 Admin Unlock Command**
+  - *Steps*: While player `Steve` is locked out, run console or admin command `/swiftlogin unlock Steve`.
+  - *Expected*: Admin sees confirmation `admin.unlock-success`. Player `Steve` can immediately attempt `/login` without receiving the lock message.
+- [ ] **15.3 Admin Unlock IP Command**
+  - *Steps*: While an IP is locked out, run `/swiftlogin unlock-ip <ip>` (e.g. `192.168.1.50`).
+  - *Expected*: Admin sees confirmation `admin.unlock-ip-success`. Any players locked under that IP key are immediately unlocked. If an invalid IP string is provided, `admin.invalid-ip` is displayed without any exception in console.
+- [ ] **15.4 Cross-IP Lockout Isolation (Owner Protection)**
+  - *Steps*: Connect Client A from IP `192.168.1.100` and intentionally fail 5 times for player name `Steve`, triggering a `NAME_IP` lockout on that IP. Concurrently, connect Client B (the real owner) from IP `192.168.1.101` as `Steve`.
+  - *Expected*: Client B on IP `192.168.1.101` is NOT locked out by Client A's failures and can successfully log in with the correct password.
+
+---
+
+### 16. Accounts-per-IP Limit (Task 2.3)
+- [ ] **16.1 Registration Limit Reached on LAN Address**
+  - *Setup*: In `config.yml`, set `registration.max-accounts-per-ip: 3`. Connect via LAN address (e.g. `192.168.1.50`).
+  - *Steps*: Register three distinct accounts: `/register AccOne P@ssword123 P@ssword123`, `/register AccTwo P@ssword123 P@ssword123`, `/register AccThree P@ssword123 P@ssword123`. Then attempt to register a fourth account `/register AccFour P@ssword123 P@ssword123`.
+  - *Expected*: The fourth registration is rejected with `register.ip-limit` ("Maximum number of registered accounts (3) reached for this IP address.").
+- [ ] **16.2 Localhost Connection Bypasses Limit**
+  - *Setup*: With `ip.treat-loopback-as-unusable: true`, connect via `127.0.0.1` or `localhost`.
+  - *Steps*: Register four accounts in succession.
+  - *Expected*: All four accounts register successfully because loopback addresses yield an unusable IP key, bypassing the per-IP limit.
+- [ ] **16.3 Permission Bypass (`swiftlogin.bypass.ip-limit`)**
+  - *Steps*: Grant a player or group permission `swiftlogin.bypass.ip-limit` and attempt to register from an address that has already hit the limit.
+  - *Expected*: Registration succeeds without receiving the `register.ip-limit` rejection.
+
+---
+
+### 17. Password Blacklist and Complexity Policy (Task 2.4)
+- [ ] **17.1 Common Blacklisted Password Rejection**
+  - *Steps*: Attempt to register with a common dictionary password: `/register password123 password123` (or `/register 12345678 12345678`).
+  - *Expected*: Registration is rejected with message `password.common` ("This password is too common and is not secure.").
+- [ ] **17.2 Username Substring Rejection**
+  - *Steps*: Connect as player `SteveCraft` and attempt `/register mySteveCraft123 mySteveCraft123`.
+  - *Expected*: Registration is rejected with message `password.contains-name` ("Password cannot contain your username.").
+- [ ] **17.3 Repeated Character Rejection**
+  - *Steps*: Attempt `/register aaaaaaaa aaaaaaaa` (or `/register 11111111 11111111`).
+  - *Expected*: Registration is rejected with message `password.repeated-char` ("Password cannot consist of a single repeated character.").
+- [ ] **17.4 Strong Password Accepted**
+  - *Steps*: Attempt `/register K9#mP$2vL8!x K9#mP$2vL8!x`.
+  - *Expected*: Registration succeeds immediately with `auth.register-success` and restrictions are lifted.
+
+---
+
+### 18. Audit Log and Forensics (Task 2.5)
+- [ ] **18.1 Activity Audit Trail Verification**
+  - *Steps*: As player `Alice`, perform the following actions in sequence:
+    1. Register with a secure password (`/register AliceSecurePass1! AliceSecurePass1!`).
+    2. Disconnect and reconnect. Attempt `/login WrongPass123` (produces `LOGIN_FAILURE`).
+    3. Successfully log in with `/login AliceSecurePass1!` (produces `LOGIN_SUCCESS`).
+    4. Change password with `/changepassword AliceSecurePass1! AliceNewPass99!` (produces `PASSWORD_CHANGED`).
+    5. Trigger a lockout by attempting 5 wrong logins (produces `LOCKOUT`).
+  - *Verification*: As an operator or administrator with `swiftlogin.admin`, execute `/swiftlogin audit Alice 10` (or `/slogin audit Alice`).
+  - *Expected*: All events appear in reverse chronological order (newest first) formatted with UTC timestamps (`yyyy-MM-dd HH:mm:ss`), event type name (`LOCKOUT`, `PASSWORD_CHANGED`, `LOGIN_SUCCESS`, `LOGIN_FAILURE`, `REGISTER`), client IP address (if `privacy.store-ip: true`), and detail code.
+- [ ] **18.2 Password Privacy Verification (Zero Leakage)**
+  - *Steps*: Inspect the console and chat output from the `/swiftlogin audit Alice` command run above.
+  - *Expected*: Absolutely NO password or password fragment appears in the audit output.
+  - *Deep Inspection*: Stop the server and inspect the SQLite database file (`plugins/SwiftLogin/accounts.db`) using a hex editor, strings utility, or text search for the plain passwords used (`AliceSecurePass1!`, `AliceNewPass99!`, `WrongPass123`).
+  - *Expected*: The passwords are completely absent from `accounts.db` (only Argon2id hashes in `accounts.password_hash` exist).
+
+---
+
+# Stage 3: Anti-Bot Verification
+
+### 19. Heuristics, Scoring & Captcha Challenges (Tasks 3.1 - 3.3)
+- [ ] **19.1 Observe Mode Heuristics & Scoring Inspection (Task 3.2)**
+  - *Setup*: Set `anti-bot.mode: observe` in `config.yml` and run `/swiftlogin reload`. Test connections must use the server machine's LAN address (e.g. `192.168.x.x`), not `localhost`/`127.0.0.1`.
+  - *Steps*: Connect a client named `Bot_123`.
+  - *Expected*: The player connects normally without any challenge prompt or obstacle. Registration/login prompts work as usual. Run admin command `/swiftlogin antibot score Bot_123`. The admin sees the latest recorded risk score, decision (`CHALLENGE` or `DENY`), and active signal codes (e.g. `name-series`, `unknown-account`, `name-pattern`).
+- [ ] **19.2 Enforce Mode Captcha Challenge (Task 3.3)**
+  - *Setup*: Set `anti-bot.mode: enforce` in `config.yml` and run `/swiftlogin reload`. Connect via LAN address.
+  - *Steps*: Connect a client named `Bot_123`.
+  - *Expected*: The connection is marked for challenge. Upon join, no login or register prompt appears yet; the player is presented with a captcha title and chat message (`challenge.prompt`) showing the random code and expiration seconds (e.g. 30s). The standard login timeout is paused.
+- [ ] **19.3 Command Restriction During Challenge**
+  - *Steps*: While the captcha challenge is pending, attempt to execute `/login <password>` or `/register <password> <password>`.
+  - *Expected*: The command is rejected with `challenge.required` ("You must complete the verification challenge before logging in."). No database queries, hashing, or throttle tracking occur.
+- [ ] **19.4 Incorrect Challenge Submission Kick**
+  - *Steps*: While challenge is pending, enter incorrect codes: `/captcha WRONG1`, `/captcha WRONG2`.
+  - *Expected*: Player receives `challenge.wrong` with remaining attempts counter. On the 3rd failed attempt (`max-attempts: 3`), the player is disconnected with `challenge.failed`. A failure is recorded in `ChallengeHistory` for the client's IP key.
+- [ ] **19.5 Challenge Expiration Kick**
+  - *Steps*: Join as a challenged player and remain idle without submitting a code.
+  - *Expected*: After `ttl-seconds` (30s) elapse, the periodic challenge sweeper kicks the player with `challenge.failed`.
+- [ ] **19.6 Successful Challenge Verification & State Transition**
+  - *Steps*: Enter `/captcha [code]` without args to re-display the code. Enter `/captcha <correct_code>` (case-insensitively).
+  - *Expected*: Challenge succeeds with `challenge.passed`. The pending challenge is removed (single use). Standard login/register prompt is displayed, and the regular login timeout is resumed.
+- [ ] **19.7 Returning Registered Player Skips Challenge**
+  - *Steps*: Connect from the same LAN address as an existing registered account whose last IP matches.
+  - *Expected*: Due to `trusted-return` (-30 points) or session restoration, the player connects without receiving a captcha challenge.
+- [ ] **19.8 Local Blocklist File Immediate Refusal**
+  - *Steps*: Add your client's LAN IP address to `plugins/SwiftLogin/anti-bot/blocklist.txt` and execute `/swiftlogin reload`. Reconnect.
+  - *Expected*: Connection is refused at pre-login with `antibot.denied`. Remove the IP from the file and reload to restore access.
+- [ ] **19.9 Local Allowlist File Bypass**
+  - *Steps*: Add your client's LAN IP address to `plugins/SwiftLogin/anti-bot/allowlist.txt` and reload. Reconnect even with a suspicious name (e.g. `Bot_999`).
+  - *Expected*: IP allowlist match forces decision to `ALLOW`, bypassing all heuristic challenges.
+
+---
+
+### 20. Attack Mode & Operational Controls (Task 3.4)
+- [ ] **20.1 Join Flood Attack Mode Activation (Bot Simulator)**
+  - *Steps*: Start the test server (`run118`). Run the bot simulator from `tools/botsim/`:
+    ```powershell
+    node tools/botsim/index.js --host 127.0.0.1 --port 25565 --count 30 --delay 166
+    ```
+  - *Expected*: 30 connection attempts arrive in ~5 seconds, exceeding the `strict` preset trigger (20 joins in 10s). Attack mode activates: an INFO/WARN line is logged, admins receive `antibot.attack-mode.on` broadcast, and an audit event `ATTACK_MODE_ON` is recorded.
+- [ ] **20.2 Anti-Bot Status Inspection**
+  - *Steps*: Execute `/swiftlogin antibot status` (or `/slogin antibot status`) as an administrator.
+  - *Expected*: Displays mode (`enforce`), preset (`strict`), effective thresholds (challenge: 30, deny: 90), attack mode state (`ACTIVE` with elapsed duration), joins in last 10s and 60s, lifetime statistics (allowed, challenged, denied, passed, failed), and loaded list file sizes with load timestamps.
+- [ ] **20.3 Legitimate Player Access During Active Attack Mode**
+  - *Steps*: While attack mode is active, have an existing registered player connect from their known LAN IP (`trusted-return`).
+  - *Expected*: The legitimate player bypasses challenge and connects normally; `trusted-return` (-30 points) preserves access.
+- [ ] **20.4 Unknown Account Hardened to Challenge During Attack Mode**
+  - *Steps*: While attack mode is active, connect with an unknown, unregistered account name.
+  - *Expected*: Even if the raw score is low, unknown accounts are enforced to at least `CHALLENGE` while attack mode is active.
+- [ ] **20.5 Attack Mode Cooldown Recovery**
+  - *Steps*: Cease bot connections and wait for `cooldown-seconds` (120 seconds).
+  - *Expected*: Once the join rate remains below half of the trigger threshold for the cooldown duration, attack mode deactivates automatically: admins receive `antibot.attack-mode.off` broadcast, an INFO line is logged, and audit event `ATTACK_MODE_OFF` is recorded.
+- [ ] **20.6 Manual Administrative Lockdown**
+  - *Steps*: Execute `/swiftlogin antibot lockdown on`.
+  - *Expected*: Lockdown activates immediately; admins receive `antibot.lockdown.on`; status shows `ACTIVE (lockdown)`. The mode will NOT automatically deactivate regardless of cooldown timer.
+  - *Steps*: Execute `/swiftlogin antibot lockdown off`.
+  - *Expected*: Lockdown disengages; admins receive `antibot.lockdown.off`; status shows `INACTIVE`.
+- [ ] **20.7 Hot List Reloading via /swiftlogin reload**
+  - *Steps*: Add an entry or invalid line to `plugins/SwiftLogin/anti-bot/blocklist.txt` and execute `/swiftlogin reload`.
+  - *Expected*: Valid lines are parsed and atomically swapped. Any syntax errors or file I/O warnings are displayed directly to the executing admin, and the previous valid CIDR set remains active if errors prevent loading.
+
+

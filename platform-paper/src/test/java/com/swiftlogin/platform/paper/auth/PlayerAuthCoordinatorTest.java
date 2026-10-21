@@ -86,6 +86,11 @@ class PlayerAuthCoordinatorTest {
     }
 
     @Override
+    public Task runAsyncTimer(Runnable task, long delayTicks, long periodTicks) {
+      return () -> {};
+    }
+
+    @Override
     public boolean isMainThread() {
       return true;
     }
@@ -134,12 +139,14 @@ class PlayerAuthCoordinatorTest {
             List.of());
     this.config =
         new SwiftLoginConfig(
-            1,
+            2,
             "en",
             authConfig,
             new SwiftLoginConfig.HashingConfig(65536, 3, 1, 2, 64),
             new SwiftLoginConfig.StorageConfig("sqlite", "accounts.db"),
-            new SwiftLoginConfig.PrivacyConfig(false));
+            new SwiftLoginConfig.PrivacyConfig(false),
+            new SwiftLoginConfig.IpConfig(true, List.of()),
+            new SwiftLoginConfig.SessionConfig(false, 10));
   }
 
   private Player createMockPlayer(

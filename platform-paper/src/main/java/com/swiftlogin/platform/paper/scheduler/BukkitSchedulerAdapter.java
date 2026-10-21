@@ -46,6 +46,14 @@ public final class BukkitSchedulerAdapter implements SchedulerAdapter {
   }
 
   @Override
+  public Task runAsyncTimer(Runnable runnable, long delayTicks, long periodTicks) {
+    Objects.requireNonNull(runnable, "runnable cannot be null");
+    BukkitTask task =
+        Bukkit.getScheduler().runTaskTimerAsynchronously(plugin, runnable, delayTicks, periodTicks);
+    return task::cancel;
+  }
+
+  @Override
   public boolean isMainThread() {
     return Bukkit.isPrimaryThread();
   }

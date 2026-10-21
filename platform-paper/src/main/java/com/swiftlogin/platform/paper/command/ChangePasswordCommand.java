@@ -2,11 +2,18 @@ package com.swiftlogin.platform.paper.command;
 
 import com.swiftlogin.core.account.AccountService;
 import com.swiftlogin.core.account.ChangeResult;
+import com.swiftlogin.core.account.NameNormalizer;
 import com.swiftlogin.core.account.PasswordIssue;
+import com.swiftlogin.core.audit.AuditType;
 import com.swiftlogin.core.auth.AuthStateRegistry;
+import com.swiftlogin.core.auth.LoginThrottle;
+import com.swiftlogin.core.net.IpPolicy;
+import com.swiftlogin.core.util.DurationFormat;
+import com.swiftlogin.platform.paper.auth.PlayerAuthCoordinator;
 import com.swiftlogin.platform.paper.config.SwiftLoginConfig;
 import com.swiftlogin.platform.paper.message.MessageService;
 import com.swiftlogin.platform.paper.scheduler.SchedulerAdapter;
+import java.net.InetSocketAddress;
 import java.util.Collections;
 import java.util.List;
 import java.util.Map;
@@ -23,6 +30,7 @@ public final class ChangePasswordCommand implements CommandExecutor, TabComplete
 
   private final AccountService accountService;
   private final AuthStateRegistry authStateRegistry;
+  private final PlayerAuthCoordinator coordinator;
   private final SchedulerAdapter schedulerAdapter;
   private final MessageService messageService;
   private final Supplier<SwiftLoginConfig> configSupplier;
@@ -30,12 +38,14 @@ public final class ChangePasswordCommand implements CommandExecutor, TabComplete
   public ChangePasswordCommand(
       AccountService accountService,
       AuthStateRegistry authStateRegistry,
+      PlayerAuthCoordinator coordinator,
       SchedulerAdapter schedulerAdapter,
       MessageService messageService,
       Supplier<SwiftLoginConfig> configSupplier) {
     this.accountService = Objects.requireNonNull(accountService, "accountService cannot be null");
     this.authStateRegistry =
         Objects.requireNonNull(authStateRegistry, "authStateRegistry cannot be null");
+    this.coordinator = Objects.requireNonNull(coordinator, "coordinator cannot be null");
     this.schedulerAdapter =
         Objects.requireNonNull(schedulerAdapter, "schedulerAdapter cannot be null");
     this.messageService = Objects.requireNonNull(messageService, "messageService cannot be null");
@@ -59,6 +69,17 @@ public final class ChangePasswordCommand implements CommandExecutor, TabComplete
       return true;
     }
 
+    String ip = getPlayerIp(player);
+    String nameKey = NameNormalizer.toKey(player.getName());
+
+    LoginThrottle.Decision decision = coordinator.checkThrottle(player);
+    if (decision instanceof LoginThrottle.Decision.Locked locked) {
+      coordinator.recordAudit(AuditType.LOCKOUT, nameKey, ip, locked.scope().name());
+      String timeStr = DurationFormat.shortText(locked.remainingSeconds());
+      messageService.send(player, "auth.locked", Map.of("time", timeStr));
+      return true;
+    }
+
     char[] oldPassword = args[0].toCharArray();
     char[] newPassword = args[1].toCharArray();
 
@@ -72,8 +93,11 @@ public final class ChangePasswordCommand implements CommandExecutor, TabComplete
                         return;
                       }
                       if (result instanceof ChangeResult.Success) {
+                        coordinator.invalidateSession(player.getName());
+                        coordinator.recordAudit(AuditType.PASSWORD_CHANGED, nameKey, ip, null);
                         messageService.send(player, "auth.change-success");
                       } else if (result instanceof ChangeResult.WrongPassword) {
+                        coordinator.recordThrottleFailure(player);
                         messageService.send(player, "auth.wrong-password");
                       } else if (result instanceof ChangeResult.PasswordRejected rej) {
                         sendPasswordIssue(player, rej.issue());
@@ -87,6 +111,14 @@ public final class ChangePasswordCommand implements CommandExecutor, TabComplete
                     }));
 
     return true;
+  }
+
+  private String getPlayerIp(Player player) {
+    InetSocketAddress addr = player.getAddress();
+    if (addr != null && addr.getAddress() != null) {
+      return IpPolicy.exact(addr.getAddress());
+    }
+    return "127.0.0.1";
   }
 
   private void sendPasswordIssue(Player player, PasswordIssue issue) {
@@ -104,6 +136,9 @@ public final class ChangePasswordCommand implements CommandExecutor, TabComplete
               Map.of("max", String.valueOf(config.auth().password().maxLength())));
       case CONTAINS_WHITESPACE -> messageService.send(player, "password.whitespace");
       case SAME_AS_NAME -> messageService.send(player, "password.same-as-name");
+      case CONTAINS_NAME -> messageService.send(player, "password.contains-name");
+      case REPEATED_CHARACTER -> messageService.send(player, "password.repeated-char");
+      case COMMON_PASSWORD -> messageService.send(player, "password.common");
     }
   }
 

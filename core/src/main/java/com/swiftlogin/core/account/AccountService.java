@@ -27,7 +27,7 @@ public final class AccountService {
   private final StorageExecutor storageExecutor;
   private final HashService hashService;
   private final NameValidator nameValidator;
-  private final PasswordPolicy passwordPolicy;
+  private volatile PasswordPolicy passwordPolicy;
   private final Clock clock;
   private final boolean storeIp;
   private final Logger logger;
@@ -73,7 +73,7 @@ public final class AccountService {
   }
 
   /**
-   * Registers a new account.
+   * Registers a new account with unlimited per-IP allowance.
    *
    * @param name player username
    * @param ip client IP address
@@ -81,6 +81,20 @@ public final class AccountService {
    * @return future with registration result
    */
   public CompletableFuture<RegisterResult> register(String name, String ip, char[] password) {
+    return register(name, ip, password, 0);
+  }
+
+  /**
+   * Registers a new player account asynchronously, enforcing an optional per-IP registration limit.
+   *
+   * @param name raw player username
+   * @param ip client IP address
+   * @param password raw password (zeroed after use)
+   * @param maxAccountsPerIp maximum accounts allowed from this IP (0 means unlimited)
+   * @return future with registration result
+   */
+  public CompletableFuture<RegisterResult> register(
+      String name, String ip, char[] password, int maxAccountsPerIp) {
     Objects.requireNonNull(name, "name cannot be null");
     Objects.requireNonNull(password, "password cannot be null");
 
@@ -131,12 +145,17 @@ public final class AccountService {
                           NewAccount newAccount = new NewAccount(nameKey, name, phc, now, regIp);
 
                           return storageExecutor
-                              .submit(() -> repository.insert(newAccount))
+                              .submit(() -> repository.insertLimited(newAccount, maxAccountsPerIp))
                               .thenCompose(
-                                  inserted -> {
-                                    if (!inserted) {
+                                  insertOutcome -> {
+                                    if (insertOutcome
+                                        == AccountRepository.InsertOutcome.NAME_EXISTS) {
                                       return CompletableFuture.completedFuture(
                                           new RegisterResult.AlreadyRegistered());
+                                    }
+                                    if (insertOutcome == AccountRepository.InsertOutcome.IP_LIMIT) {
+                                      return CompletableFuture.completedFuture(
+                                          new RegisterResult.IpLimitReached(maxAccountsPerIp));
                                     }
                                     return storageExecutor
                                         .submit(() -> repository.findByNameLower(nameKey))
@@ -155,7 +174,7 @@ public final class AccountService {
                             new RegisterResult.Failure("Unknown hashing outcome"));
                       });
             })
-        .<RegisterResult>exceptionally(
+        .exceptionally(
             ex -> {
               Arrays.fill(password, '\0');
               return new RegisterResult.Failure(ex.getMessage());
@@ -563,11 +582,32 @@ public final class AccountService {
    * @return future completing with true if registered, false otherwise
    */
   public CompletableFuture<Boolean> isRegistered(String name) {
+    return checkRegistration(name).thenApply(RegistrationCheck::registered);
+  }
+
+  /** Result of looking up account registration status and last login IP address. */
+  public record RegistrationCheck(boolean registered, Optional<String> lastIp) {}
+
+  /**
+   * Checks whether a username is registered and returns their stored last login IP.
+   *
+   * @param name player username
+   * @return future with registration check outcome
+   */
+  public CompletableFuture<RegistrationCheck> checkRegistration(String name) {
     if (name == null || name.isBlank()) {
-      return CompletableFuture.completedFuture(false);
+      return CompletableFuture.completedFuture(new RegistrationCheck(false, Optional.empty()));
     }
     String nameKey = NameNormalizer.toKey(name);
-    return storageExecutor.submit(() -> repository.findByNameLower(nameKey).isPresent());
+    return storageExecutor.submit(
+        () -> {
+          Optional<Account> opt = repository.findByNameLower(nameKey);
+          if (opt.isPresent()) {
+            return new RegistrationCheck(true, Optional.ofNullable(opt.get().lastIp()));
+          } else {
+            return new RegistrationCheck(false, Optional.empty());
+          }
+        });
   }
 
   /**
@@ -590,5 +630,13 @@ public final class AccountService {
                         new AccountInfo(
                             acc.realName(), acc.registeredAt(), acc.lastLoginAt(), acc.lastIp())))
         .exceptionally(ex -> Optional.empty());
+  }
+
+  public void updatePasswordPolicy(PasswordPolicy newPolicy) {
+    this.passwordPolicy = Objects.requireNonNull(newPolicy, "passwordPolicy cannot be null");
+  }
+
+  public PasswordPolicy passwordPolicy() {
+    return passwordPolicy;
   }
 }

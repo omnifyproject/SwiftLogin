@@ -11,6 +11,8 @@ public sealed interface RegisterResult {
 
   record AlreadyRegistered() implements RegisterResult {}
 
+  record IpLimitReached(int max) implements RegisterResult {}
+
   record Busy() implements RegisterResult {}
 
   record Failure(String reason) implements RegisterResult {}

@@ -2,10 +2,13 @@ package com.swiftlogin.platform.paper.command;
 
 import com.swiftlogin.api.event.AuthMethod;
 import com.swiftlogin.core.account.AccountService;
+import com.swiftlogin.core.account.NameNormalizer;
 import com.swiftlogin.core.account.PasswordIssue;
 import com.swiftlogin.core.account.RegisterResult;
+import com.swiftlogin.core.audit.AuditType;
 import com.swiftlogin.core.auth.AuthState;
 import com.swiftlogin.core.auth.AuthStateRegistry;
+import com.swiftlogin.core.net.IpPolicy;
 import com.swiftlogin.platform.paper.auth.PlayerAuthCoordinator;
 import com.swiftlogin.platform.paper.config.SwiftLoginConfig;
 import com.swiftlogin.platform.paper.message.MessageService;
@@ -15,6 +18,7 @@ import java.util.Collections;
 import java.util.List;
 import java.util.Map;
 import java.util.Objects;
+import java.util.Optional;
 import java.util.function.Supplier;
 import org.bukkit.command.Command;
 import org.bukkit.command.CommandExecutor;
@@ -31,6 +35,7 @@ public final class RegisterCommand implements CommandExecutor, TabCompleter {
   private final SchedulerAdapter schedulerAdapter;
   private final MessageService messageService;
   private final Supplier<SwiftLoginConfig> configSupplier;
+  private final com.swiftlogin.platform.paper.antibot.AntiBotService antiBotService;
 
   public RegisterCommand(
       AccountService accountService,
@@ -39,6 +44,24 @@ public final class RegisterCommand implements CommandExecutor, TabCompleter {
       SchedulerAdapter schedulerAdapter,
       MessageService messageService,
       Supplier<SwiftLoginConfig> configSupplier) {
+    this(
+        accountService,
+        authStateRegistry,
+        coordinator,
+        schedulerAdapter,
+        messageService,
+        configSupplier,
+        null);
+  }
+
+  public RegisterCommand(
+      AccountService accountService,
+      AuthStateRegistry authStateRegistry,
+      PlayerAuthCoordinator coordinator,
+      SchedulerAdapter schedulerAdapter,
+      MessageService messageService,
+      Supplier<SwiftLoginConfig> configSupplier,
+      com.swiftlogin.platform.paper.antibot.AntiBotService antiBotService) {
     this.accountService = Objects.requireNonNull(accountService, "accountService cannot be null");
     this.authStateRegistry =
         Objects.requireNonNull(authStateRegistry, "authStateRegistry cannot be null");
@@ -47,12 +70,19 @@ public final class RegisterCommand implements CommandExecutor, TabCompleter {
         Objects.requireNonNull(schedulerAdapter, "schedulerAdapter cannot be null");
     this.messageService = Objects.requireNonNull(messageService, "messageService cannot be null");
     this.configSupplier = Objects.requireNonNull(configSupplier, "configSupplier cannot be null");
+    this.antiBotService = antiBotService;
   }
 
   @Override
   public boolean onCommand(CommandSender sender, Command command, String label, String[] args) {
     if (!(sender instanceof Player player)) {
       messageService.send(sender, "command.player-only");
+      return true;
+    }
+
+    String nameKey = NameNormalizer.toKey(player.getName());
+    if (antiBotService != null && antiBotService.challengeService().isPending(nameKey)) {
+      messageService.send(player, "challenge.required");
       return true;
     }
 
@@ -84,11 +114,21 @@ public final class RegisterCommand implements CommandExecutor, TabCompleter {
       return true;
     }
 
+    SwiftLoginConfig config = configSupplier.get();
+    int configuredLimit = config != null ? config.registration().maxAccountsPerIp() : 0;
+    Optional<String> ipKey = coordinator.getPlayerIpKey(player);
+    boolean bypass = player.hasPermission("swiftlogin.bypass.ip-limit");
+
+    int limitToPass = 0;
+    if (configuredLimit > 0 && ipKey.isPresent() && !bypass) {
+      limitToPass = configuredLimit;
+    }
+
     char[] password = args[0].toCharArray();
     String ip = getPlayerIp(player);
 
     accountService
-        .register(player.getName(), ip, password)
+        .register(player.getName(), ip, password, limitToPass)
         .thenAccept(
             result ->
                 schedulerAdapter.runSync(
@@ -98,6 +138,8 @@ public final class RegisterCommand implements CommandExecutor, TabCompleter {
                       }
                       if (result instanceof RegisterResult.Success) {
                         coordinator.setAuthenticated(player, AuthMethod.REGISTER);
+                        coordinator.recordAudit(
+                            AuditType.REGISTER, NameNormalizer.toKey(player.getName()), ip, null);
                         messageService.send(player, "auth.register-success");
                       } else if (result instanceof RegisterResult.InvalidName) {
                         messageService.send(player, "error.invalid-name");
@@ -105,6 +147,16 @@ public final class RegisterCommand implements CommandExecutor, TabCompleter {
                         sendPasswordIssue(player, rej.issue());
                       } else if (result instanceof RegisterResult.AlreadyRegistered) {
                         messageService.send(player, "auth.already-registered");
+                      } else if (result instanceof RegisterResult.IpLimitReached limitReached) {
+                        coordinator.recordAudit(
+                            AuditType.IP_LIMIT_REACHED,
+                            NameNormalizer.toKey(player.getName()),
+                            ip,
+                            null);
+                        messageService.send(
+                            player,
+                            "register.ip-limit",
+                            Map.of("max", String.valueOf(limitReached.max())));
                       } else if (result instanceof RegisterResult.Busy) {
                         messageService.send(player, "error.busy");
                       } else {
@@ -130,13 +182,16 @@ public final class RegisterCommand implements CommandExecutor, TabCompleter {
               Map.of("max", String.valueOf(config.auth().password().maxLength())));
       case CONTAINS_WHITESPACE -> messageService.send(player, "password.whitespace");
       case SAME_AS_NAME -> messageService.send(player, "password.same-as-name");
+      case CONTAINS_NAME -> messageService.send(player, "password.contains-name");
+      case REPEATED_CHARACTER -> messageService.send(player, "password.repeated-char");
+      case COMMON_PASSWORD -> messageService.send(player, "password.common");
     }
   }
 
   private String getPlayerIp(Player player) {
     InetSocketAddress addr = player.getAddress();
     if (addr != null && addr.getAddress() != null) {
-      return addr.getAddress().getHostAddress();
+      return IpPolicy.exact(addr.getAddress());
     }
     return "127.0.0.1";
   }

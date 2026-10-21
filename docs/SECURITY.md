@@ -50,3 +50,55 @@ Everything not explicitly allowed is blocked. Allowed before login: head rotatio
 
 - Permission `swiftlogin.admin` (default: op) guards every admin subcommand.
 - Admin password changes follow the same hashing path as player changes.
+
+## Stage 2: sessions and IP rules
+
+- Sessions are disabled by default (`session.enabled: false`).
+- When enabled, sessions are bound strictly to the player name key and the usable IP key derived from the connecting address. They expire after `session.timeout-minutes` counted from disconnection.
+- Sessions exist entirely in memory; a server restart immediately invalidates all active sessions.
+- Invalidation occurs automatically on `/logout`, `/changepassword` (own), `/unregister` (own), and on administrator `changepassword`, `unregister`, and `forcelogin` commands.
+- Security limitation on shared IPs: anyone sharing the same IP address (e.g. shared Wi-Fi, school LAN, carrier NAT) can reconnect under an account without a password during the session window. Server owners should only enable sessions if this risk is acceptable for their player base.
+- IP Policy & Loopback: By default (`ip.treat-loopback-as-unusable: true`), loopback addresses (`127.0.0.1`, `::1`), any-local, and multicast addresses yield an empty ("unusable") IP key. This prevents all players on servers behind unconfigured proxies or tunnels from sharing a single IP key.
+- IPv6 prefix aggregation: IPv6 addresses are grouped into their `/64` network prefix (`v6:<first four 16-bit groups>`). Rotating interface identifiers within the same subnet does not bypass IP-based policies or establish separate sessions.
+
+## Stage 2: brute-force throttle and lockouts
+
+- Three Scopes:
+  1. `NAME_IP`: Failures for a specific player name from a specific IP key. Protects against targeted attacks while isolating the lockout to that specific connection pair.
+  2. `IP`: Failures from one IP key across all names. Mitigates password-spraying attacks where an attacker attempts common passwords across many accounts.
+  3. `NAME`: Failures for a specific player name across all IPs. Mitigates distributed credential stuffing against a single high-value target.
+- Name-lock Trade-off: A distributed attacker can lock a player's name across all IPs for a duration. This is an unavoidable trade-off when protecting against botnets. Administrators can immediately clear this state via `/swiftlogin unlock <player>` or `/swiftlogin unlock-ip <ip>`.
+- Exponential Backoff: Lock durations escalate as `min(base * multiplier^lockCount, max-lock-seconds)`, capping repeat offenders up to `max-lock-seconds`.
+- Unusable IP Handling: When connecting from an unusable IP address (such as loopback or exempt IPs), the IP and NAME_IP scopes are skipped, and NAME_IP thresholds are applied to the player name alone.
+- Fail-Open Capacity Limit: Each scope map is capped at 100,000 entries in memory. If capacity is exhausted after purging expired records, new keys fail open (`check` returns `Allowed`) and a rate-limited warning is logged at most once per minute to safeguard server availability.
+- Volatile State: All throttle counters and lockout durations reside purely in memory and are discarded upon server restart.
+
+## Stage 2: accounts per IP limit
+
+- The registration limit counts exact stored IP addresses (`registered_ip`).
+- Atomic Insertion: Check and insert are performed in a single SQL statement (`INSERT INTO accounts ... SELECT ... WHERE NOT EXISTS (name) AND (SELECT COUNT(*) FROM accounts WHERE registered_ip = ?) < ?`), preventing race conditions from concurrent registrations exceeding the configured cap.
+- IPv6 Rotation Limitation: Because counting uses the exact address text, an IPv6 user who can rotate interface addresses within a `/64` prefix can register additional accounts. This is a known limitation of exact address counting that will be enhanced in subsequent stages.
+- Existing Accounts: Accounts registered prior to schema migration 2 retain whatever `registered_ip` was originally stored (or `NULL` if `privacy.store-ip` was disabled).
+
+### Stage 2: Password blacklist and complexity policy
+
+Existing accounts are not re-checked against updated password policies or the blacklist until a password change occurs. The policy deliberately avoids artificial character composition rules (such as requiring uppercase letters, digits, or symbols) because empirical security research (e.g., NIST SP 800-63B) shows composition rules encourage predictable patterns (like capitalizing the first letter and appending an exclamation mark) without increasing entropy. Instead, length minimums, checking against the top 10,000 common passwords, username substring rejection, and single repeated character rejection effectively eliminate weak and easily brute-forced passwords without degrading user experience.
+
+## Stage 2: Audit log and security forensics
+
+- **Logged Events**: Security and administrative events are logged: account registration, successful and failed logins, logouts, password changes, account deletions (`UNREGISTER`), session restorations, throttle lockouts (with scope), pre-login refusals (with reason codes: `invalid-name`, `duplicate`, `ip-locked`, `unavailable`), per-IP registration limit rejections, forced logins, and all administrator command executions (recording the admin username and subcommand in detail, with target player in `name_lower`).
+- **Data Minimization & IP Privacy**: IP addresses stored in the audit log strictly follow `privacy.store-ip`. If IP persistence is disabled, all audit records store `NULL` for the IP address. Passwords, hashes, and raw command arguments are NEVER logged or stored in audit details.
+- **Retention**: Audit logs are retained by default for 90 days (`audit.retention-days: 90`). Expired records are automatically pruned once after startup and every 24 hours thereafter on the storage executor thread.
+- **Non-blocking Buffer & Flood Handling**: The audit subsystem uses a bounded in-memory queue (capacity: 10,000 events). Event recording is non-blocking and never throws exceptions. Under traffic spikes or database saturation, the oldest events are dropped to prevent memory exhaustion, with rate-limited warnings logged at most once per minute. Write failures to SQLite are logged and dropped without impacting player logins or server performance.
+- **Forensic Purpose**: The audit log exists solely as historical evidence and forensic records for server owners and administrators. It is strictly append-only and is never queried or used to make runtime authentication decisions.
+
+## Stage 3: anti-bot
+
+- **Hard Authentication Invariant**: No anti-bot outcome or evaluation can ever authenticate a player. An `ALLOW` decision, an allowlist match, or a successfully completed challenge code only means "no extra obstacle" is placed before the player. A player is authenticated strictly through the password verification flow or a valid, unexpired session token. Anti-bot code is strictly forbidden from invoking any method that sets `AUTHENTICATED`.
+- **Fail Closed / Fail to Challenge**: Any unexpected exception during risk evaluation immediately produces a `CHALLENGE` decision (escalated to `DENY` during active attack mode), never an `ALLOW`. A failure while loading or parsing a list file keeps the previous list intact in memory and logs a warning; at first load failure it defaults to an empty set.
+- **Allowlist Ownership Protection**: Usernames specified in `anti-bot.allowlist-names` take effect **only** when an account has already been registered for that name. This prevents an attacker from joining with an allowlisted name before the legitimate owner has registered it to bypass bot checks.
+- **Blocklist Precedence**: An IP matching `anti-bot/blocklist.txt` immediately results in a `DENY` decision, regardless of calculated risk score or name allowlists. An entry in `anti-bot/allowlist.txt` takes precedence over the blocklist because the IP allowlist is explicitly curated by the server administrator.
+- **Challenge Code Secrecy and Data Minimization**: Challenge codes and raw player inputs are never written to server logs, console logs, or audit records. Audit detail strings contain only fixed, predetermined signal codes and decision names.
+
+
+

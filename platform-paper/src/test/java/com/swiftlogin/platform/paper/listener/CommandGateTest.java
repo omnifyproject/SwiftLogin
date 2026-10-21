@@ -19,6 +19,18 @@ class CommandGateTest {
   }
 
   @Test
+  void allowsCaptchaAndVerifyCommands() {
+    assertTrue(gate.isAllowed("captcha ABCDE"));
+    assertTrue(gate.isAllowed("/captcha ABCDE"));
+    assertTrue(gate.isAllowed("verify ABCDE"));
+    assertTrue(gate.isAllowed("/verify ABCDE"));
+    assertTrue(gate.isAllowed("/swiftlogin:captcha ABCDE"));
+    assertTrue(gate.isAllowed("/swiftlogin:verify ABCDE"));
+    assertTrue(gate.isAllowed("/CAPTCHA ABCDE"));
+    assertTrue(gate.isAllowed("/VERIFY ABCDE"));
+  }
+
+  @Test
   void allowsLeadingSlashAndDoubleSlash() {
     assertTrue(gate.isAllowed("/login myPassword"));
     assertTrue(gate.isAllowed("//login myPassword"));

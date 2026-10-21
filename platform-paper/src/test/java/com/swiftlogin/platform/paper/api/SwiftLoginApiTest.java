@@ -224,7 +224,9 @@ class SwiftLoginApiTest {
         authConfig,
         new SwiftLoginConfig.HashingConfig(65536, 3, 1, 2, 8),
         new SwiftLoginConfig.StorageConfig("sqlite", "accounts.db"),
-        new SwiftLoginConfig.PrivacyConfig(false));
+        new SwiftLoginConfig.PrivacyConfig(false),
+        new SwiftLoginConfig.IpConfig(true, java.util.List.of()),
+        new SwiftLoginConfig.SessionConfig(false, 10));
   }
 
   private static final class DirectSchedulerAdapter implements SchedulerAdapter {
@@ -248,6 +250,11 @@ class SwiftLoginApiTest {
 
     @Override
     public Task runSyncTimer(Runnable runnable, long initialDelayTicks, long periodTicks) {
+      return () -> {};
+    }
+
+    @Override
+    public Task runAsyncTimer(Runnable runnable, long initialDelayTicks, long periodTicks) {
       return () -> {};
     }
 

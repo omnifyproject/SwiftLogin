@@ -1,13 +1,18 @@
 package com.swiftlogin.platform.paper.command;
 
 import com.swiftlogin.core.account.AccountService;
+import com.swiftlogin.core.account.NameNormalizer;
 import com.swiftlogin.core.account.UnregisterResult;
+import com.swiftlogin.core.audit.AuditType;
 import com.swiftlogin.core.auth.AuthStateRegistry;
+import com.swiftlogin.core.auth.LoginThrottle;
+import com.swiftlogin.core.util.DurationFormat;
 import com.swiftlogin.platform.paper.auth.PlayerAuthCoordinator;
 import com.swiftlogin.platform.paper.message.MessageService;
 import com.swiftlogin.platform.paper.scheduler.SchedulerAdapter;
 import java.util.Collections;
 import java.util.List;
+import java.util.Map;
 import java.util.Objects;
 import org.bukkit.command.Command;
 import org.bukkit.command.CommandExecutor;
@@ -56,6 +61,17 @@ public final class UnregisterCommand implements CommandExecutor, TabCompleter {
       return true;
     }
 
+    String ip = getPlayerIp(player);
+    String nameKey = NameNormalizer.toKey(player.getName());
+
+    LoginThrottle.Decision decision = coordinator.checkThrottle(player);
+    if (decision instanceof LoginThrottle.Decision.Locked locked) {
+      coordinator.recordAudit(AuditType.LOCKOUT, nameKey, ip, locked.scope().name());
+      String timeStr = DurationFormat.shortText(locked.remainingSeconds());
+      messageService.send(player, "auth.locked", Map.of("time", timeStr));
+      return true;
+    }
+
     char[] password = args[0].toCharArray();
 
     accountService
@@ -68,10 +84,13 @@ public final class UnregisterCommand implements CommandExecutor, TabCompleter {
                         return;
                       }
                       if (result instanceof UnregisterResult.Success) {
+                        coordinator.invalidateSession(player.getName());
+                        coordinator.recordAudit(AuditType.UNREGISTER, nameKey, ip, null);
                         coordinator.setUnauthenticatedNew(player);
                         messageService.send(player, "auth.unregister-success");
                         messageService.send(player, "restriction.must-register");
                       } else if (result instanceof UnregisterResult.WrongPassword) {
+                        coordinator.recordThrottleFailure(player);
                         messageService.send(player, "auth.wrong-password");
                       } else if (result instanceof UnregisterResult.NotRegistered) {
                         messageService.send(player, "auth.not-registered");
@@ -83,6 +102,14 @@ public final class UnregisterCommand implements CommandExecutor, TabCompleter {
                     }));
 
     return true;
+  }
+
+  private String getPlayerIp(Player player) {
+    java.net.InetSocketAddress addr = player.getAddress();
+    if (addr != null && addr.getAddress() != null) {
+      return com.swiftlogin.core.net.IpPolicy.exact(addr.getAddress());
+    }
+    return "127.0.0.1";
   }
 
   @Override

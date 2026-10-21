@@ -26,11 +26,29 @@ Status: `todo`, `doing`, `done`. Update the status of a task when it is finished
 
 ## Stage 2: account security
 
-2.1 Session and auto-login (IP + timeout) · 2.2 Per-name and per-IP lockout with backoff · 2.3 Accounts-per-IP limit · 2.4 Password blacklist and extra policy · 2.5 Audit log
+| ID | Task | Status |
+|---|---|---|
+| 2.1 | Session and auto-login (IP + timeout) | done |
+| 2.2 | Per-name and per-IP lockout with backoff | done |
+| 2.3 | Accounts-per-IP limit | done |
+| 2.4 | Password blacklist and extra policy | done |
+| 2.5 | Audit log | done |
 
 ## Stage 3: anti-bot
 
-3.1 Connection rate limiting · 3.2 Name pattern and client-brand checks · 3.3 IP reputation (VPN/proxy/datacenter) with allowlist · 3.4 Limbo/challenge area · 3.5 Movement and gravity challenge · 3.6 Captcha (map or chat code) · 3.7 Risk scoring engine and presets · 3.8 Attack mode (automatic tightening)
+| ID | Task | Status |
+|---|---|---|
+| 3.1 | Foundations (CIDR lists, join-rate, name heuristics, config v3) | done |
+| 3.2 | Risk engine and presets, evaluated in observe mode | done |
+| 3.3 | Challenge and enforcement (/captcha, client checks) | done |
+| 3.4 | Attack mode, admin tools, bot simulator, documentation | done |
+
+### Deferred from Stage 3
+- Limbo area: deferred because a separate limbo world requires multi-world management, chunk loading, or NMS without tangible benefit over chat captchas.
+- Movement and gravity challenge: deferred because movement and physics simulation requires client protocol manipulation or NMS physics ticking.
+- Map captcha: deferred because virtual map rendering and packet manipulation across 1.18.2 to 26.x requires packet libraries or reflection.
+- Bundled IP reputation data: deferred to avoid bloating jar distribution size and shipping stale offline database files.
+- External IP reputation APIs: deferred because runtime external HTTP queries add latency, external failure modes, and privacy concerns.
 
 ## Stage 4: premium and name protection
 
